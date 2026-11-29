@@ -124,6 +124,40 @@ public:
         float inflation_hard_radius,
         float inflation_soft_radius);
 
+    /* Optional footprint check that replaces the gradient obstacle test
+     * (radius <= 0: off). Each output cell is judged by the surface patch
+     * the robot would stand on: the cell centroids within `radius` (2D).
+     * The lowest centroid of each of 8 sectors around the cell is taken as
+     * ground and a plane is fitted through them. The cell is an obstacle if
+     * the patch rises more than max_step_up above that plane (rocks,
+     * walls), drops more than max_step_down below it (craters, trench
+     * walls), or the plane is steeper than max_slope_deg. Centroids more
+     * than max_height above the plane are ignored (overhangs above the
+     * robot). A step needs at least min_step_points centroids beyond the
+     * limit, so a single stray point does not block a cell. Cells with
+     * fewer than min_sectors occupied sectors are not judged (traversable,
+     * as with the gradient test). Below the limits, the weight grows with
+     * the largest of step / limit and slope / limit. */
+    void configureFootprintCheck(
+        float radius,
+        float max_step_up,
+        float max_step_down,
+        float max_slope_deg,
+        float max_height,
+        int min_sectors,
+        int min_step_points);
+
+    /* Optional: ground the robot has occupied is traversable (radius <= 0:
+     * off). Each processed chunk's source position is remembered (spaced at
+     * least min_spacing apart; positions can also be added directly), and
+     * obstacle cells within `radius` (2D) of any remembered position are
+     * reclassified as traversable before obstacle inflation. The robot has
+     * driven there, so a detection there is a false positive or the robot's
+     * own excavation. Radius should stay below the robot's inscribed radius.
+     * Note: 2D only, so it assumes a single surface below each position. */
+    void configureTraversedCarving(float radius, float min_spacing);
+    void addTraversedPosition(const Vec3f& position);
+
     void processMapPoints(
         const MapPointCloud& map_points,
         const Vec3f& map_min_bound,
@@ -154,6 +188,9 @@ public:
 
 protected:
     void inflateObstacles2d();
+    void classifyByFootprint(const Vec3f& map_grav_vec);
+    void classifyByGradient(const Vec3f& map_grav_vec);
+    void carveTraversed(const Vec3f& map_min_bound, const Vec3f& map_max_bound);
     void process(
         const MapPointCloud& map_points,
         const Vec3f& map_min_bound,
@@ -195,6 +232,21 @@ protected:
     float unknown_weight{-1.f};
     float inflation_hard_radius{-1.f};
     float inflation_soft_radius{-1.f};
+
+    // --- Footprint check (configureFootprintCheck) ---
+    float footprint_radius{-1.f};
+    float footprint_max_step_up{0.12f};
+    float footprint_max_step_down{0.12f};
+    float footprint_max_slope_tan{0.364f};  // tan(20 deg)
+    float footprint_max_height{0.7f};
+    int footprint_min_sectors{5};
+    int footprint_min_step_points{2};
+    std::vector<float> footprint_scores;
+
+    // --- Traversed carving (configureTraversedCarving) ---
+    float carve_radius{-1.f};
+    float carve_min_spacing{0.05f};
+    std::vector<Vec3f> traversed_positions;
     //
 };
 

@@ -157,6 +157,14 @@ public:
     float trav_unknown_weight;
     float trav_inflation_hard_radius;
     float trav_inflation_soft_radius;
+    float trav_footprint_radius;
+    float trav_footprint_max_step_up;
+    float trav_footprint_max_step_down;
+    float trav_footprint_max_slope_deg;
+    float trav_footprint_max_height;
+    int trav_footprint_min_sectors;
+    int trav_footprint_min_step_points;
+    float trav_carve_radius;
 
     // path planning
     float pplan_boundary_radius;
@@ -718,6 +726,61 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         config.trav_unknown_weight,
         config.trav_inflation_hard_radius,
         config.trav_inflation_soft_radius);
+
+    // optional footprint check in place of the gradient test (radius <= 0: off)
+    util::declare_param(
+        this,
+        "traversibility.footprint.radius",
+        config.trav_footprint_radius,
+        -1.f);
+    util::declare_param(
+        this,
+        "traversibility.footprint.max_step_up",
+        config.trav_footprint_max_step_up,
+        0.12f);
+    util::declare_param(
+        this,
+        "traversibility.footprint.max_step_down",
+        config.trav_footprint_max_step_down,
+        0.12f);
+    util::declare_param(
+        this,
+        "traversibility.footprint.max_slope_deg",
+        config.trav_footprint_max_slope_deg,
+        20.f);
+    util::declare_param(
+        this,
+        "traversibility.footprint.max_height",
+        config.trav_footprint_max_height,
+        0.7f);
+    util::declare_param(
+        this,
+        "traversibility.footprint.min_sectors",
+        config.trav_footprint_min_sectors,
+        5);
+    util::declare_param(
+        this,
+        "traversibility.footprint.min_step_points",
+        config.trav_footprint_min_step_points,
+        2);
+    this->traversibility_worker.trav_gen.configureFootprintCheck(
+        config.trav_footprint_radius,
+        config.trav_footprint_max_step_up,
+        config.trav_footprint_max_step_down,
+        config.trav_footprint_max_slope_deg,
+        config.trav_footprint_max_height,
+        config.trav_footprint_min_sectors,
+        config.trav_footprint_min_step_points);
+
+    // optional: ground the robot has occupied is traversable (radius <= 0: off)
+    util::declare_param(
+        this,
+        "traversibility.carve_radius",
+        config.trav_carve_radius,
+        -1.f);
+    this->traversibility_worker.trav_gen.configureTraversedCarving(
+        config.trav_carve_radius,
+        0.05f);
     // #endif
 
     // --- PATH PLANNING -------------------------------------------------------

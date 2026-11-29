@@ -42,7 +42,9 @@
 #include "../traversibility_gen.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <numbers>
 
 #include <pcl/features/normal_3d.h>
@@ -99,6 +101,52 @@ void TraversibilityGenerator<M, T>::configureExtensions(
     this->inflation_hard_radius = inflation_hard_radius;
     this->inflation_soft_radius =
         std::max(inflation_soft_radius, inflation_hard_radius);
+}
+
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::configureFootprintCheck(
+    float radius,
+    float max_step_up,
+    float max_step_down,
+    float max_slope_deg,
+    float max_height,
+    int min_sectors,
+    int min_step_points)
+{
+    this->footprint_radius = radius;
+    this->footprint_max_step_up = max_step_up;
+    this->footprint_max_step_down = max_step_down;
+    this->footprint_max_slope_tan =
+        std::tan(max_slope_deg * (std::numbers::pi / 180.));
+    this->footprint_max_height = max_height;
+    this->footprint_min_sectors = std::clamp(min_sectors, 3, 8);
+    this->footprint_min_step_points = std::max(min_step_points, 1);
+}
+
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::configureTraversedCarving(
+    float radius,
+    float min_spacing)
+{
+    this->carve_radius = radius;
+    this->carve_min_spacing = std::max(min_spacing, 0.f);
+}
+
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::addTraversedPosition(const Vec3f& position)
+{
+    if (this->carve_radius <= 0.f)
+    {
+        return;
+    }
+    if (!this->traversed_positions.empty() &&
+        (this->traversed_positions.back() - position)
+                .template head<2>()
+                .norm() < this->carve_min_spacing)
+    {
+        return;
+    }
+    this->traversed_positions.push_back(position);
 }
 
 template<typename M, typename T>
@@ -270,6 +318,254 @@ void TraversibilityGenerator<M, T>::inflateObstacles2d()
 }
 
 template<typename M, typename T>
+void TraversibilityGenerator<M, T>::classifyByGradient(const Vec3f& map_grav_vec)
+{
+    using namespace csm::perception::traversibility;
+
+    pcl::Indices nearest_indices_buff;
+    std::vector<float> dists_sqrd_buff;
+
+    for (size_t i = 0; i < this->points.size(); i++)
+    {
+        auto& pt = this->points.points[i];
+
+        this->interp_search_tree.radiusSearch(
+            pt,
+            this->grad_search_radius,
+            nearest_indices_buff,
+            dists_sqrd_buff);
+
+        Vec3f min, max;
+        min = max = pt.getVector3fMap();
+        for (pcl::index_t idx : nearest_indices_buff)
+        {
+            const auto& pt_ = this->points[idx];
+            if (pt_.z < min.z())
+            {
+                min = pt_.getVector3fMap();
+            }
+            if (pt_.z > max.z())
+            {
+                max = pt_.getVector3fMap();
+            }
+        }
+
+        if (max.z() - min.z() >= this->min_grad_diff &&
+            std::abs((max - min).normalized().dot(map_grav_vec)) >
+                this->non_trav_grad_thresh)
+        {
+            weight(pt) = OBSTACLE_MARKER_VAL<TravPointT>;
+            this->avoid_selection.push_back(i);
+        }
+        else
+        {
+            this->trav_selection.push_back(i);
+        }
+    }
+}
+
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::classifyByFootprint(
+    const Vec3f& map_grav_vec)
+{
+    using namespace csm::perception::traversibility;
+
+    constexpr int NUM_SECTORS = 8;
+    constexpr float SECTOR_SCALE = NUM_SECTORS / (2.f * std::numbers::pi_v<float>);
+
+    // heights along "up", positions in the plane normal to it
+    Vec3f up = -map_grav_vec.normalized();
+    if (up.z() < 0.f)
+    {
+        up = -up;
+    }
+    const Vec3f axis_u =
+        (std::abs(up.x()) < 0.9f ? Vec3f::UnitX() : Vec3f::UnitY())
+            .cross(up)
+            .normalized();
+    const Vec3f axis_v = up.cross(axis_u);
+
+    const size_t num_points = this->points.size();
+    TravPointCloud flat;
+    flat.points.resize(num_points);
+    flat.width = num_points;
+    flat.height = 1;
+    std::vector<float> heights(num_points);
+    for (size_t i = 0; i < num_points; i++)
+    {
+        const Vec3f position = this->points.points[i].getVector3fMap();
+        flat.points[i].x = position.dot(axis_u);
+        flat.points[i].y = position.dot(axis_v);
+        flat.points[i].z = 0.f;
+        heights[i] = position.dot(up);
+    }
+    this->footprint_scores.assign(num_points, 0.f);
+    if (flat.empty())
+    {
+        return;
+    }
+
+    pcl::search::KdTree<TravPointT> flat_tree;
+    flat_tree.setInputCloud(util::wrapUnmanaged(flat));
+
+    pcl::Indices neighbours;
+    std::vector<float> dists_sqrd;
+    std::vector<float> residuals;
+    for (size_t i = 0; i < num_points; i++)
+    {
+        const auto& center = flat.points[i];
+        flat_tree.radiusSearch(
+            center,
+            this->footprint_radius,
+            neighbours,
+            dists_sqrd);
+
+        // ground samples: the lowest centroid in each sector
+        std::array<pcl::index_t, NUM_SECTORS> lowest;
+        lowest.fill(-1);
+        for (const pcl::index_t n : neighbours)
+        {
+            const float du = flat.points[n].x - center.x;
+            const float dv = flat.points[n].y - center.y;
+            const int sector =
+                static_cast<int>(
+                    (std::atan2(dv, du) + std::numbers::pi_v<float>) *
+                    SECTOR_SCALE) %
+                NUM_SECTORS;
+            if (lowest[sector] < 0 || heights[n] < heights[lowest[sector]])
+            {
+                lowest[sector] = n;
+            }
+        }
+
+        // plane h = a * du + b * dv + c through the ground samples
+        Eigen::Matrix3f normal_matrix = Eigen::Matrix3f::Zero();
+        Vec3f normal_rhs = Vec3f::Zero();
+        int num_sectors = 0;
+        for (const pcl::index_t n : lowest)
+        {
+            if (n < 0)
+            {
+                continue;
+            }
+            const Vec3f row{
+                flat.points[n].x - center.x,
+                flat.points[n].y - center.y,
+                1.f};
+            normal_matrix += row * row.transpose();
+            normal_rhs += row * heights[n];
+            num_sectors++;
+        }
+        if (num_sectors < this->footprint_min_sectors)
+        {
+            this->trav_selection.push_back(i);
+            continue;
+        }
+        const Vec3f plane = normal_matrix.ldlt().solve(normal_rhs);
+
+        residuals.clear();
+        for (const pcl::index_t n : neighbours)
+        {
+            const float residual =
+                heights[n] - (plane[0] * (flat.points[n].x - center.x) +
+                              plane[1] * (flat.points[n].y - center.y) +
+                              plane[2]);
+            if (residual <= this->footprint_max_height)
+            {
+                residuals.push_back(residual);
+            }
+        }
+
+        // k-th largest rise and drop, so single stray points don't count
+        const size_t k = std::min<size_t>(
+            this->footprint_min_step_points,
+            residuals.size());
+        std::nth_element(
+            residuals.begin(),
+            residuals.begin() + (k - 1),
+            residuals.end(),
+            std::greater<float>{});
+        const float rise = residuals[k - 1];
+        std::nth_element(
+            residuals.begin(),
+            residuals.begin() + (k - 1),
+            residuals.end());
+        const float drop = -residuals[k - 1];
+        const float slope_tan = std::hypot(plane[0], plane[1]);
+
+        auto& point = this->points.points[i];
+        if (rise > this->footprint_max_step_up ||
+            drop > this->footprint_max_step_down ||
+            slope_tan > this->footprint_max_slope_tan)
+        {
+            weight(point) = OBSTACLE_MARKER_VAL<TravPointT>;
+            this->avoid_selection.push_back(i);
+        }
+        else
+        {
+            this->footprint_scores[i] = std::max(
+                {rise / this->footprint_max_step_up,
+                 drop / this->footprint_max_step_down,
+                 slope_tan / this->footprint_max_slope_tan,
+                 0.f});
+            this->trav_selection.push_back(i);
+        }
+    }
+}
+
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::carveTraversed(
+    const Vec3f& map_min_bound,
+    const Vec3f& map_max_bound)
+{
+    using namespace csm::perception::traversibility;
+
+    // remembered positions that can reach this chunk, flattened
+    TravPointCloud nearby;
+    for (const Vec3f& position : this->traversed_positions)
+    {
+        if ((position.template head<2>().array() >=
+             map_min_bound.template head<2>().array() - this->carve_radius)
+                .all() &&
+            (position.template head<2>().array() <=
+             map_max_bound.template head<2>().array() + this->carve_radius)
+                .all())
+        {
+            auto& point = nearby.points.emplace_back();
+            point.x = position.x();
+            point.y = position.y();
+            point.z = 0.f;
+        }
+    }
+    nearby.width = nearby.points.size();
+    nearby.height = 1;
+    if (nearby.empty() || this->avoid_selection.empty())
+    {
+        return;
+    }
+
+    pcl::search::KdTree<TravPointT> nearby_tree;
+    nearby_tree.setInputCloud(util::wrapUnmanaged(nearby));
+
+    pcl::Indices neighbour;
+    std::vector<float> dist_sqrd;
+    for (size_t k = 0; k < this->avoid_selection.size(); k++)
+    {
+        const pcl::index_t i = this->avoid_selection[k];
+        TravPointT query = this->points.points[i];
+        query.z = 0.f;
+        if (nearby_tree.radiusSearch(query, this->carve_radius, neighbour, dist_sqrd, 1) > 0)
+        {
+            weight(this->points.points[i]) = NOMINAL_MIN_WEIGHT<TravPointT>;
+            this->trav_selection.push_back(i);
+            this->avoid_selection[k] = this->avoid_selection.back();
+            this->avoid_selection.pop_back();
+            k--;
+        }
+    }
+}
+
+template<typename M, typename T>
 void TraversibilityGenerator<M, T>::process(
     const MapPointCloud& map_points,
     const Vec3f& map_min_bound,
@@ -350,42 +646,19 @@ void TraversibilityGenerator<M, T>::process(
     this->interp_search_tree.setInputCloud(this->points_ptr);
 
     // 5. FILTER NON-TRAV POINTS
-    for (size_t i = 0; i < this->points.size(); i++)
+    if (this->footprint_radius > 0.f)
     {
-        auto& pt = this->points.points[i];
-
-        this->interp_search_tree.radiusSearch(
-            pt,
-            this->grad_search_radius,
-            nearest_indices_buff,
-            dists_sqrd_buff);
-
-        Vec3f min, max;
-        min = max = pt.getVector3fMap();
-        for (pcl::index_t idx : nearest_indices_buff)
-        {
-            const auto& pt_ = this->points[idx];
-            if (pt_.z < min.z())
-            {
-                min = pt_.getVector3fMap();
-            }
-            if (pt_.z > max.z())
-            {
-                max = pt_.getVector3fMap();
-            }
-        }
-
-        if (max.z() - min.z() >= this->min_grad_diff &&
-            std::abs((max - min).normalized().dot(map_grav_vec)) >
-                this->non_trav_grad_thresh)
-        {
-            weight(pt) = OBSTACLE_MARKER_VAL<TravPointT>;
-            this->avoid_selection.push_back(i);
-        }
-        else
-        {
-            this->trav_selection.push_back(i);
-        }
+        this->classifyByFootprint(map_grav_vec);
+    }
+    else
+    {
+        this->footprint_scores.clear();
+        this->classifyByGradient(map_grav_vec);
+    }
+    if (this->carve_radius > 0.f)
+    {
+        this->addTraversedPosition(source_pos);
+        this->carveTraversed(map_min_bound, map_max_bound);
     }
 
     // 6. TRAVERSE 2D GRID AND FIND EMPTY CELLS
@@ -536,8 +809,12 @@ void TraversibilityGenerator<M, T>::process(
             // normals are not oriented, so use the absolute alignment
             const float grav_align =
                 std::abs(map_grav_vec.dot(plane.template head<3>()));
-            const float w = (curvature * this->trav_score_curvature_weight) +
-                            (1.f - grav_align) * this->trav_score_grad_weight;
+            float w = (curvature * this->trav_score_curvature_weight) +
+                      (1.f - grav_align) * this->trav_score_grad_weight;
+            if (static_cast<size_t>(pt_idx) < this->footprint_scores.size())
+            {
+                w = std::max(w, this->footprint_scores[pt_idx]);
+            }
 
             weight(pt) = nominalWeight<TravPointT>(std::min(1.f, w));
         }

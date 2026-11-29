@@ -96,7 +96,7 @@ int main(int argc, char** argv)
 {
     if (argc < 3)
     {
-        std::fprintf(stderr, "usage: trav_cli IN OUT [key=value ...]\n");
+        std::fprintf(stderr, "usage: trav_cli IN OUT [key=value ...] [traversed=FILE]\n");
         return 2;
     }
 
@@ -116,11 +116,28 @@ int main(int argc, char** argv)
         {            "interp_max_dist",  -1.f},
         {             "unknown_weight",  -1.f},
         {      "inflation_hard_radius",  -1.f},
-        {      "inflation_soft_radius",  -1.f}
+        {      "inflation_soft_radius",  -1.f},
+        // footprint check (configureFootprintCheck); radius <= 0: off
+        {           "footprint_radius",  -1.f},
+        {      "footprint_max_step_up", 0.12f},
+        {    "footprint_max_step_down", 0.12f},
+        {      "footprint_max_slope_deg", 20.f},
+        {       "footprint_max_height",  0.7f},
+        {      "footprint_min_sectors",   5.f},
+        {  "footprint_min_step_points",   2.f},
+        // traversed carving; positions from an optional file (see below)
+        {               "carve_radius",  -1.f},
+        {          "carve_min_spacing", 0.05f}
     };
+    std::string traversed_path;
     for (int i = 3; i < argc; i++)
     {
         const std::string argument{argv[i]};
+        if (argument.rfind("traversed=", 0) == 0)
+        {
+            traversed_path = argument.substr(10);
+            continue;
+        }
         const size_t equals = argument.find('=');
         if (equals == std::string::npos ||
             !config.count(argument.substr(0, equals)))
@@ -157,6 +174,27 @@ int main(int argc, char** argv)
         config["unknown_weight"],
         config["inflation_hard_radius"],
         config["inflation_soft_radius"]);
+    generator.configureFootprintCheck(
+        config["footprint_radius"],
+        config["footprint_max_step_up"],
+        config["footprint_max_step_down"],
+        config["footprint_max_slope_deg"],
+        config["footprint_max_height"],
+        static_cast<int>(config["footprint_min_sectors"]),
+        static_cast<int>(config["footprint_min_step_points"]));
+    generator.configureTraversedCarving(
+        config["carve_radius"],
+        config["carve_min_spacing"]);
+    if (!traversed_path.empty())
+    {
+        // float32 x, y, z triples: positions the robot occupied before this chunk
+        std::ifstream file{traversed_path, std::ios::binary};
+        Eigen::Vector3f position;
+        while (file.read(reinterpret_cast<char*>(position.data()), 12))
+        {
+            generator.addTraversedPosition(position);
+        }
+    }
 
     const auto start = std::chrono::steady_clock::now();
     generator.processMapPoints(
