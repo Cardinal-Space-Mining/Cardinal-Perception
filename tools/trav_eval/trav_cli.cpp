@@ -96,7 +96,9 @@ int main(int argc, char** argv)
 {
     if (argc < 3)
     {
-        std::fprintf(stderr, "usage: trav_cli IN OUT [key=value ...] [traversed=FILE]\n");
+        std::fprintf(
+            stderr,
+            "usage: trav_cli IN OUT [key=value ...] [traversed=FILE]\n");
         return 2;
     }
 
@@ -121,13 +123,14 @@ int main(int argc, char** argv)
         {           "footprint_radius",  -1.f},
         {      "footprint_max_step_up", 0.12f},
         {    "footprint_max_step_down", 0.12f},
-        {      "footprint_max_slope_deg", 20.f},
+        {    "footprint_max_slope_deg",  20.f},
         {       "footprint_max_height",  0.7f},
         {      "footprint_min_sectors",   5.f},
         {  "footprint_min_step_points",   2.f},
         // traversed carving; positions from an optional file (see below)
         {               "carve_radius",  -1.f},
-        {          "carve_min_spacing", 0.05f}
+        {          "carve_min_spacing", 0.05f},
+        {           "carve_max_height",  -1.f}
     };
     std::string traversed_path;
     for (int i = 3; i < argc; i++)
@@ -184,7 +187,8 @@ int main(int argc, char** argv)
         static_cast<int>(config["footprint_min_step_points"]));
     generator.configureTraversedCarving(
         config["carve_radius"],
-        config["carve_min_spacing"]);
+        config["carve_min_spacing"],
+        config["carve_max_height"]);
     if (!traversed_path.empty())
     {
         // float32 x, y, z triples: positions the robot occupied before this chunk

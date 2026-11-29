@@ -126,10 +126,12 @@ void TraversibilityGenerator<M, T>::configureFootprintCheck(
 template<typename M, typename T>
 void TraversibilityGenerator<M, T>::configureTraversedCarving(
     float radius,
-    float min_spacing)
+    float min_spacing,
+    float max_height)
 {
     this->carve_radius = radius;
     this->carve_min_spacing = std::max(min_spacing, 0.f);
+    this->carve_max_height = max_height;
 }
 
 template<typename M, typename T>
@@ -286,8 +288,9 @@ void TraversibilityGenerator<M, T>::inflateObstacles2d()
 
     pcl::Indices neighbours;
     std::vector<float> dists_sqrd;
-    const float soft_range =
-        std::max(this->inflation_soft_radius - this->inflation_hard_radius, 1e-3f);
+    const float soft_range = std::max(
+        this->inflation_soft_radius - this->inflation_hard_radius,
+        1e-3f);
     for (const pcl::index_t avoid_i : this->avoid_selection)
     {
         TravPointT query = this->points.points[avoid_i];
@@ -318,7 +321,8 @@ void TraversibilityGenerator<M, T>::inflateObstacles2d()
 }
 
 template<typename M, typename T>
-void TraversibilityGenerator<M, T>::classifyByGradient(const Vec3f& map_grav_vec)
+void TraversibilityGenerator<M, T>::classifyByGradient(
+    const Vec3f& map_grav_vec)
 {
     using namespace csm::perception::traversibility;
 
@@ -371,7 +375,8 @@ void TraversibilityGenerator<M, T>::classifyByFootprint(
     using namespace csm::perception::traversibility;
 
     constexpr int NUM_SECTORS = 8;
-    constexpr float SECTOR_SCALE = NUM_SECTORS / (2.f * std::numbers::pi_v<float>);
+    constexpr float SECTOR_SCALE =
+        NUM_SECTORS / (2.f * std::numbers::pi_v<float>);
 
     // heights along "up", positions in the plane normal to it
     Vec3f up = -map_grav_vec.normalized();
@@ -427,11 +432,10 @@ void TraversibilityGenerator<M, T>::classifyByFootprint(
         {
             const float du = flat.points[n].x - center.x;
             const float dv = flat.points[n].y - center.y;
-            const int sector =
-                static_cast<int>(
-                    (std::atan2(dv, du) + std::numbers::pi_v<float>) *
-                    SECTOR_SCALE) %
-                NUM_SECTORS;
+            const int sector = static_cast<int>(
+                                   (std::atan2(dv, du) +
+                                    std::numbers::pi_v<float>)*SECTOR_SCALE) %
+                               NUM_SECTORS;
             if (lowest[sector] < 0 || heights[n] < heights[lowest[sector]])
             {
                 lowest[sector] = n;
@@ -467,9 +471,9 @@ void TraversibilityGenerator<M, T>::classifyByFootprint(
         for (const pcl::index_t n : neighbours)
         {
             const float residual =
-                heights[n] - (plane[0] * (flat.points[n].x - center.x) +
-                              plane[1] * (flat.points[n].y - center.y) +
-                              plane[2]);
+                heights[n] -
+                (plane[0] * (flat.points[n].x - center.x) +
+                 plane[1] * (flat.points[n].y - center.y) + plane[2]);
             if (residual <= this->footprint_max_height)
             {
                 residuals.push_back(residual);
@@ -477,9 +481,8 @@ void TraversibilityGenerator<M, T>::classifyByFootprint(
         }
 
         // k-th largest rise and drop, so single stray points don't count
-        const size_t k = std::min<size_t>(
-            this->footprint_min_step_points,
-            residuals.size());
+        const size_t k =
+            std::min<size_t>(this->footprint_min_step_points, residuals.size());
         std::nth_element(
             residuals.begin(),
             residuals.begin() + (k - 1),
@@ -520,8 +523,10 @@ void TraversibilityGenerator<M, T>::carveTraversed(
 {
     using namespace csm::perception::traversibility;
 
-    // remembered positions that can reach this chunk, flattened
+    // remembered positions that can reach this chunk, flattened (their
+    // heights kept alongside)
     TravPointCloud nearby;
+    std::vector<float> nearby_heights;
     for (const Vec3f& position : this->traversed_positions)
     {
         if ((position.template head<2>().array() >=
@@ -535,6 +540,7 @@ void TraversibilityGenerator<M, T>::carveTraversed(
             point.x = position.x();
             point.y = position.y();
             point.z = 0.f;
+            nearby_heights.push_back(position.z());
         }
     }
     nearby.width = nearby.points.size();
@@ -547,14 +553,28 @@ void TraversibilityGenerator<M, T>::carveTraversed(
     pcl::search::KdTree<TravPointT> nearby_tree;
     nearby_tree.setInputCloud(util::wrapUnmanaged(nearby));
 
-    pcl::Indices neighbour;
-    std::vector<float> dist_sqrd;
+    pcl::Indices neighbours;
+    std::vector<float> dists_sqrd;
     for (size_t k = 0; k < this->avoid_selection.size(); k++)
     {
         const pcl::index_t i = this->avoid_selection[k];
         TravPointT query = this->points.points[i];
+        const float height = query.z;
         query.z = 0.f;
-        if (nearby_tree.radiusSearch(query, this->carve_radius, neighbour, dist_sqrd, 1) > 0)
+        nearby_tree
+            .radiusSearch(query, this->carve_radius, neighbours, dists_sqrd);
+        const bool driven_over =
+            this->carve_max_height < 0.f
+                ? !neighbours.empty()
+                : std::any_of(
+                      neighbours.begin(),
+                      neighbours.end(),
+                      [&](pcl::index_t n)
+                      {
+                          return height <=
+                                 nearby_heights[n] + this->carve_max_height;
+                      });
+        if (driven_over)
         {
             weight(this->points.points[i]) = NOMINAL_MIN_WEIGHT<TravPointT>;
             this->trav_selection.push_back(i);

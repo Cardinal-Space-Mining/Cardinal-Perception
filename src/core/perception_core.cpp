@@ -165,6 +165,7 @@ public:
     int trav_footprint_min_sectors;
     int trav_footprint_min_step_points;
     float trav_carve_radius;
+    float trav_carve_max_height;
 
     // path planning
     float pplan_boundary_radius;
@@ -778,9 +779,15 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         "traversibility.carve_radius",
         config.trav_carve_radius,
         -1.f);
+    util::declare_param(
+        this,
+        "traversibility.carve_max_height",
+        config.trav_carve_max_height,
+        -1.f);
     this->traversibility_worker.trav_gen.configureTraversedCarving(
         config.trav_carve_radius,
-        0.05f);
+        0.05f,
+        config.trav_carve_max_height);
     // #endif
 
     // --- PATH PLANNING -------------------------------------------------------

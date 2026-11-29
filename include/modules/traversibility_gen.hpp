@@ -154,8 +154,15 @@ public:
      * reclassified as traversable before obstacle inflation. The robot has
      * driven there, so a detection there is a false positive or the robot's
      * own excavation. Radius should stay below the robot's inscribed radius.
-     * Note: 2D only, so it assumes a single surface below each position. */
-    void configureTraversedCarving(float radius, float min_spacing);
+     * With max_height >= 0, only cells no higher than max_height above a
+     * remembered position are carved (positions are base_link, about 0.1 m
+     * above the ground), so a rock beside the track stays an obstacle; on
+     * ksc-r1/r2 this didn't keep more of the rocks' surroundings blocked
+     * and re-blocked the robot's excavation, so it is off by default. */
+    void configureTraversedCarving(
+        float radius,
+        float min_spacing,
+        float max_height = -1.f);
     void addTraversedPosition(const Vec3f& position);
 
     void processMapPoints(
@@ -246,6 +253,7 @@ protected:
     // --- Traversed carving (configureTraversedCarving) ---
     float carve_radius{-1.f};
     float carve_min_spacing{0.05f};
+    float carve_max_height{-1.f};
     std::vector<Vec3f> traversed_positions;
     //
 };
