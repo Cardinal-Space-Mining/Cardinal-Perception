@@ -154,11 +154,11 @@ template<
 class MapOctree :
     public pcl::octree::OctreePointCloudSearch<Point_T, MapOctreeLeafT>,
     public std::conditional<
-        (ConfigV & MAP_OCTREE_STORE_STAMPS),
+        (ConfigV & MAP_OCTREE_STORE_STAMPS) != 0,
         MapOctreeBase::StampStorageBase,
         MapOctreeBase::Empty1>::type,
     public std::conditional<
-        (ConfigV & MAP_OCTREE_STORE_NORMALS),
+        (ConfigV & MAP_OCTREE_STORE_NORMALS) != 0,
         MapOctreeBase::NormalStorageBase,
         MapOctreeBase::Empty2>::type
 {
