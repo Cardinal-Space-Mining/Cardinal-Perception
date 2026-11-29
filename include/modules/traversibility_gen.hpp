@@ -105,6 +105,25 @@ public:
         int min_vox_cell_points,
         int interp_sample_count);
 
+    /* Optional changes to how unseen ground and obstacle clearance are
+     * handled. The defaults keep the original behaviour.
+     * - interp_max_dist (m, <= 0: unlimited): an empty cell is only filled
+     *   from neighbours if an observed point lies within this 2D distance.
+     * - unknown_weight (< 0: leave out): weight given to the cells that are
+     *   too far from observations to fill; left out, they don't exist for
+     *   the planner, which then can't cross them.
+     * - inflation_hard_radius, inflation_soft_radius (m, <= 0: off): when
+     *   set, obstacle clearance is measured in 2D. Cells closer than the hard
+     *   radius (the robot's inscribed radius) get EXTENDED_MAX_WEIGHT, which
+     *   no planner weight cap admits; the weight ramps down to the nominal
+     *   maximum at the soft radius (the circumscribed radius). This replaces
+     *   the 3D avoidance_radius spread. */
+    void configureExtensions(
+        float interp_max_dist,
+        float unknown_weight,
+        float inflation_hard_radius,
+        float inflation_soft_radius);
+
     void processMapPoints(
         const MapPointCloud& map_points,
         const Vec3f& map_min_bound,
@@ -134,6 +153,7 @@ public:
     pcl::Indices& swapNonTravIndices(pcl::Indices& swap_indices);
 
 protected:
+    void inflateObstacles2d();
     void process(
         const MapPointCloud& map_points,
         const Vec3f& map_min_bound,
@@ -169,6 +189,12 @@ protected:
     float trav_score_grad_weight{1.f};
     int min_vox_cell_points{3};
     int interp_sample_count{7};
+
+    // --- Extensions (configureExtensions) ---
+    float interp_max_dist{-1.f};
+    float unknown_weight{-1.f};
+    float inflation_hard_radius{-1.f};
+    float inflation_soft_radius{-1.f};
     //
 };
 

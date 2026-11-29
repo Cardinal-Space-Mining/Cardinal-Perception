@@ -212,9 +212,13 @@ void PathPlanningWorker::updateMap(const PathPlanningResources& buff)
 
 void PathPlanningWorker::planPath(
     const PathPlanningResources& buff,
-    PoseStampedMsg& target)
+    const PoseStampedMsg& requested_target)
 {
     using namespace csm::perception::traversibility;
+
+    // transform a copy: the request stays in its own frame, so later
+    // map -> odom corrections move the goal with it
+    PoseStampedMsg target = requested_target;
 
     if (target.header.frame_id != this->odom_frame)
     {
@@ -253,12 +257,13 @@ void PathPlanningWorker::planPath(
 
     std::vector<Vec3f> prev_path = this->path;
     for (auto max_weight = NOMINAL_MAX_WEIGHT<TraversibilityPointType>;
-         isWeighted(max_weight) && !this->path_planner.solvePath(
-                                       this->path,
-                                       buff.base_to_odom.pose.vec,
-                                       odom_target,
-                                       this->pplan_map,
-                                       max_weight);
+         isWeighted(max_weight) && max_weight <= this->max_relaxed_weight &&
+         !this->path_planner.solvePath(
+             this->path,
+             buff.base_to_odom.pose.vec,
+             odom_target,
+             this->pplan_map,
+             max_weight);
          max_weight *= 2)
     {
         this->path = prev_path;

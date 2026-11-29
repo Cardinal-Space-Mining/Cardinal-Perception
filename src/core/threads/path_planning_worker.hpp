@@ -104,7 +104,9 @@ public:
 protected:
     void path_planning_thread_worker();
     void updateMap(const PathPlanningResources& buff);
-    void planPath(const PathPlanningResources& buff, PoseStampedMsg& target);
+    void planPath(
+        const PathPlanningResources& buff,
+        const PoseStampedMsg& requested_target);
 
 protected:
     RclNode& node;
@@ -114,6 +116,7 @@ protected:
     std::string odom_frame;
     float passive_crop_horizontal_range{0.f};
     float passive_crop_vertical_range{0.f};
+    float max_relaxed_weight{10.f};
 
     std::atomic<bool> threads_running{false};
     std::atomic<bool> srv_enable_state{false};

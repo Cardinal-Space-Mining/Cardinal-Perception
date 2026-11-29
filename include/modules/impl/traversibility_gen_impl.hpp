@@ -41,6 +41,7 @@
 
 #include "../traversibility_gen.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
@@ -84,6 +85,20 @@ void TraversibilityGenerator<M, T>::configure(
     this->trav_score_grad_weight = trav_score_grad_weight;
     this->min_vox_cell_points = min_vox_cell_points;
     this->interp_sample_count = interp_sample_count;
+}
+
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::configureExtensions(
+    float interp_max_dist,
+    float unknown_weight,
+    float inflation_hard_radius,
+    float inflation_soft_radius)
+{
+    this->interp_max_dist = interp_max_dist;
+    this->unknown_weight = unknown_weight;
+    this->inflation_hard_radius = inflation_hard_radius;
+    this->inflation_soft_radius =
+        std::max(inflation_soft_radius, inflation_hard_radius);
 }
 
 template<typename M, typename T>
@@ -197,6 +212,62 @@ pcl::Indices& TraversibilityGenerator<M, T>::swapNonTravIndices(
 }
 
 
+
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::inflateObstacles2d()
+{
+    using namespace csm::perception::traversibility;
+
+    // flatten the traversable points so clearance is horizontal distance
+    TravPointCloud flat;
+    flat.points.reserve(this->trav_selection.size());
+    for (const pcl::index_t i : this->trav_selection)
+    {
+        auto& point = flat.points.emplace_back(this->points.points[i]);
+        point.z = 0.f;
+    }
+    flat.width = flat.points.size();
+    flat.height = 1;
+    if (flat.empty())
+    {
+        return;
+    }
+
+    pcl::search::KdTree<TravPointT> flat_tree;
+    flat_tree.setInputCloud(util::wrapUnmanaged(flat));
+
+    pcl::Indices neighbours;
+    std::vector<float> dists_sqrd;
+    const float soft_range =
+        std::max(this->inflation_soft_radius - this->inflation_hard_radius, 1e-3f);
+    for (const pcl::index_t avoid_i : this->avoid_selection)
+    {
+        TravPointT query = this->points.points[avoid_i];
+        query.z = 0.f;
+        flat_tree.radiusSearch(
+            query,
+            this->inflation_soft_radius,
+            neighbours,
+            dists_sqrd);
+
+        for (size_t k = 0; k < neighbours.size(); k++)
+        {
+            auto& point =
+                this->points.points[this->trav_selection[neighbours[k]]];
+            const float distance = std::sqrt(dists_sqrd[k]);
+            const float w =
+                distance <= this->inflation_hard_radius
+                    ? EXTENDED_MAX_WEIGHT<TravPointT>
+                    : extendedWeight<TravPointT>(
+                          0.7f * (this->inflation_soft_radius - distance) /
+                          soft_range);
+            if (w > weight(point))
+            {
+                weight(point) = w;
+            }
+        }
+    }
+}
 
 template<typename M, typename T>
 void TraversibilityGenerator<M, T>::process(
@@ -360,18 +431,26 @@ void TraversibilityGenerator<M, T>::process(
         {
             float sum_z = 0.f;
             size_t samples = 0;
+            float nearest_dist_2d = std::numeric_limits<float>::infinity();
             for (pcl::index_t idx : nearest_indices_buff)
             {
-                if (isObstacle(this->points.points[idx]))
+                const auto& sample = this->points.points[idx];
+                if (isObstacle(sample))
                 {
                     continue;
                 }
 
-                sum_z += this->points.points[idx].z;
+                sum_z += sample.z;
                 samples++;
+                nearest_dist_2d = std::min(
+                    nearest_dist_2d,
+                    std::hypot(sample.x - center_pt.x, sample.y - center_pt.y));
             }
 
-            if (samples)
+            // too far from anything observed: unknown, not flat ground
+            const bool is_unknown = this->interp_max_dist > 0.f &&
+                                    nearest_dist_2d > this->interp_max_dist;
+            if (samples && (!is_unknown || this->unknown_weight >= 0.f))
             {
                 this->trav_selection.push_back(this->points.points.size());
                 auto& interp_pt = this->points.points.emplace_back();
@@ -380,6 +459,12 @@ void TraversibilityGenerator<M, T>::process(
                 interp_pt.y = center_pt.y;
                 interp_pt.z = sum_z / samples;
                 weight(interp_pt) = NOMINAL_MIN_WEIGHT<TravPointT>;
+                if (is_unknown)
+                {
+                    // kept out of normal scoring in step 10 (extended range)
+                    weight(interp_pt) = extendedWeight<TravPointT>(
+                        std::clamp(this->unknown_weight, 0.f, 1.f));
+                }
             }
         }
     }
@@ -393,7 +478,13 @@ void TraversibilityGenerator<M, T>::process(
         util::wrapUnmanaged(this->trav_selection));
 
     // 9. LOOP AVOID POINTS, APPLY SPREAD RADIUS
-    for (pcl::index_t avoid_i : this->avoid_selection)
+    if (this->inflation_hard_radius > 0.f)
+    {
+        this->inflateObstacles2d();
+    }
+    for (pcl::index_t avoid_i :
+         (this->inflation_hard_radius > 0.f ? pcl::Indices{}
+                                            : this->avoid_selection))
     {
         this->trav_search_tree.radiusSearch(
             this->points.points[avoid_i],

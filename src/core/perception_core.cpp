@@ -153,6 +153,10 @@ public:
     float trav_score_grad_weight;
     int trav_min_vox_cell_points;
     int trav_interp_point_samples;
+    float trav_interp_max_dist;
+    float trav_unknown_weight;
+    float trav_inflation_hard_radius;
+    float trav_inflation_soft_radius;
 
     // path planning
     float pplan_boundary_radius;
@@ -167,6 +171,7 @@ public:
     float pplan_map_passive_crop_vertical_range;
     int pplan_verification_degree;
     int pplan_max_neighbors;
+    float pplan_max_relaxed_weight;
 
 public:
     static inline constexpr char const* getFiducialModeStr()
@@ -695,6 +700,28 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         config.trav_score_grad_weight,
         config.trav_min_vox_cell_points,
         config.trav_interp_point_samples);
+
+    // optional (traversability-experiments); -1 keeps the original behaviour
+#define DECLARE_TRAV_EXTENSION(name, member)              \
+    util::declare_param(                                  \
+        this,                                             \
+        "traversibility." name,                           \
+        (member),                                         \
+        -1.f);
+    DECLARE_TRAV_EXTENSION("interp_max_dist", config.trav_interp_max_dist)
+    DECLARE_TRAV_EXTENSION("unknown_weight", config.trav_unknown_weight)
+    DECLARE_TRAV_EXTENSION(
+        "inflation_hard_radius",
+        config.trav_inflation_hard_radius)
+    DECLARE_TRAV_EXTENSION(
+        "inflation_soft_radius",
+        config.trav_inflation_soft_radius)
+#undef DECLARE_TRAV_EXTENSION
+    this->traversibility_worker.trav_gen.configureExtensions(
+        config.trav_interp_max_dist,
+        config.trav_unknown_weight,
+        config.trav_inflation_hard_radius,
+        config.trav_inflation_soft_radius);
     // #endif
 
     // --- PATH PLANNING -------------------------------------------------------
@@ -770,6 +797,13 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         config.pplan_verification_range,
         config.pplan_verification_degree,
         config.pplan_max_neighbors);
+    // highest weight cap the planner relaxes to when a plan fails (it tries
+    // 1, 2, 4, 8 ... up to this); 10 keeps the original behaviour
+    util::declare_param(
+        this,
+        "pplan.max_relaxed_weight",
+        config.pplan_max_relaxed_weight,
+        10.f);
     // #endif
 
     this->imu_worker.configure(config.base_frame);
@@ -784,6 +818,8 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         config.map_export_horizontal_range,
         config.map_export_vertical_range);
     this->traversibility_worker.configure(config.odom_frame);
+    this->path_planning_worker.max_relaxed_weight =
+        config.pplan_max_relaxed_weight;
     this->path_planning_worker.configure(
         config.odom_frame,
         config.pplan_map_obstacle_merge_window,
