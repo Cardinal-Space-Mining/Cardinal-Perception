@@ -105,6 +105,10 @@ protected:
     float map_crop_vertical_range{0.f};
     float map_export_horizontal_range{0.f};
     float map_export_vertical_range{0.f};
+    // > 0: also publish the chunk handed to traversability on "map_chunk",
+    // at most once per this many seconds (offline evaluation)
+    double chunk_debug_period_s{0.};
+    double last_chunk_debug_stamp{-1e9};
 
     std::atomic<bool> threads_running{false};
 

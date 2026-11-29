@@ -249,6 +249,17 @@ void MappingWorker::mapping_callback(MappingResources& buff)
                 export_points,
                 x.points);
             x.stamp = util::toFloatSeconds(buff.raw_scan->header.stamp);
+            if (this->chunk_debug_period_s > 0. &&
+                x.stamp - this->last_chunk_debug_stamp >=
+                    this->chunk_debug_period_s)
+            {
+                PointCloudMsg chunk_output;
+                pcl::toROSMsg(x.points, chunk_output);
+                chunk_output.header.stamp = buff.raw_scan->header.stamp;
+                chunk_output.header.frame_id = this->odom_frame;
+                this->pub_map.publish("map_chunk", chunk_output);
+                this->last_chunk_debug_stamp = x.stamp;
+            }
             this->traversibility_resources->unlockInputAndNotify(x);
         }
         else

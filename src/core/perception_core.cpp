@@ -702,12 +702,8 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         config.trav_interp_point_samples);
 
     // optional (traversability-experiments); -1 keeps the original behaviour
-#define DECLARE_TRAV_EXTENSION(name, member)              \
-    util::declare_param(                                  \
-        this,                                             \
-        "traversibility." name,                           \
-        (member),                                         \
-        -1.f);
+#define DECLARE_TRAV_EXTENSION(name, member)                           \
+    util::declare_param(this, "traversibility." name, (member), -1.f);
     DECLARE_TRAV_EXTENSION("interp_max_dist", config.trav_interp_max_dist)
     DECLARE_TRAV_EXTENSION("unknown_weight", config.trav_unknown_weight)
     DECLARE_TRAV_EXTENSION(
@@ -820,6 +816,11 @@ void PerceptionNode::getParams(PerceptionConfig& config)
     this->traversibility_worker.configure(config.odom_frame);
     this->path_planning_worker.max_relaxed_weight =
         config.pplan_max_relaxed_weight;
+    util::declare_param(
+        this,
+        "mapping.chunk_debug_period_s",
+        this->mapping_worker.chunk_debug_period_s,
+        0.);
     this->path_planning_worker.configure(
         config.odom_frame,
         config.pplan_map_obstacle_merge_window,
