@@ -238,6 +238,7 @@ void PathPlanningWorker::planPath(
                 target.header.frame_id.c_str(),
                 this->odom_frame.c_str(),
                 e.what());
+            this->publishNoPath(buff);
             return;
         }
     }
@@ -252,20 +253,28 @@ void PathPlanningWorker::planPath(
     }
 
     std::vector<Vec3f> prev_path = this->path;
+    bool solved = false;
     for (auto max_weight = NOMINAL_MAX_WEIGHT<TraversibilityPointType>;
-         isWeighted(max_weight) && !this->path_planner.solvePath(
-                                       this->path,
-                                       buff.base_to_odom.pose.vec,
-                                       odom_target,
-                                       this->pplan_map,
-                                       max_weight);
+         isWeighted(max_weight) && !solved;
          max_weight *= 2)
     {
-        this->path = prev_path;
+        solved = this->path_planner.solvePath(
+            this->path,
+            buff.base_to_odom.pose.vec,
+            odom_target,
+            this->pplan_map,
+            max_weight);
+        if (!solved)
+        {
+            this->path = prev_path;
+        }
     }
-    if (this->path.empty())
+    if (!solved || this->path.empty())
     {
-        // Fail
+        // Keep the previous path for the planner to start from next time,
+        // but tell the client that this attempt failed: republishing the old
+        // path with a new stamp would look like a fresh plan.
+        this->publishNoPath(buff);
         return;
     }
 
@@ -283,6 +292,15 @@ void PathPlanningWorker::planPath(
 
     this->pub_map.publish("planned_path", path_msg);
     this->pub_map.publish("pplan_target", target);
+}
+
+void PathPlanningWorker::publishNoPath(const PathPlanningResources& buff)
+{
+    PathMsg path_msg;
+    path_msg.header.frame_id = this->odom_frame;
+    path_msg.header.stamp = util::toTimeMsg(buff.stamp);
+
+    this->pub_map.publish("planned_path", path_msg);
 }
 
 };  // namespace perception

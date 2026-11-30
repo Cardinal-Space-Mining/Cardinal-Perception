@@ -105,6 +105,9 @@ protected:
     void path_planning_thread_worker();
     void updateMap(const PathPlanningResources& buff);
     void planPath(const PathPlanningResources& buff, PoseStampedMsg& target);
+    /* Publishes an empty path: planning was attempted and failed (no route,
+     * or the target could not be transformed). */
+    void publishNoPath(const PathPlanningResources& buff);
 
 protected:
     RclNode& node;
