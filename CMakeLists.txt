@@ -90,6 +90,7 @@ target_include_directories(core_modules PUBLIC
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_BINARY_DIR}/generated )
 target_link_libraries(core_modules
+    $<$<TARGET_EXISTS:OpenMP::OpenMP_CXX>:OpenMP::OpenMP_CXX>
     csm_metrics::profiling
     Eigen3::Eigen
     ${PCL_LIBRARIES} )
@@ -131,7 +132,7 @@ target_link_libraries(perception_node
     Threads::Threads
     Eigen3::Eigen
     ${PCL_LIBRARIES}
-    ${OpenMP_LIBS} )
+    $<$<TARGET_EXISTS:OpenMP::OpenMP_CXX>:OpenMP::OpenMP_CXX> )
 target_compile_definitions(perception_node
     PRIVATE PERCEPTION_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
     PRIVATE PERCEPTION_VERSION_MINOR=${PROJECT_VERSION_MINOR}
@@ -155,34 +156,44 @@ auto_target_dependencies(perception_node
     tf2_geometry_msgs )
 
 # --- Tag Detection Node -------------------------------------------------------
-add_executable(tag_detection_node
-    "src/tag_detection_node.cpp"
-    "src/core/tag_detection.cpp" )
-target_include_directories(tag_detection_node PUBLIC
-    ${CMAKE_SOURCE_DIR}/include
-    ${CMAKE_BINARY_DIR}/generated )
-target_link_libraries(tag_detection_node
-    csm_metrics::stats
-    ${cardinal_perception_custom_types}
-    Eigen3::Eigen
-    opencv_core
-    opencv_imgproc
-    opencv_calib3d
-    opencv_aruco )
-target_compile_definitions(tag_detection_node
-    PRIVATE GEOM_UTIL_USE_OPENCV=1
-    PRIVATE GEOM_UTIL_USE_ROS=1
-    PRIVATE USE_GTSAM_PGO=0 )
-auto_target_dependencies(tag_detection_node
-    csm_utils
-    rclcpp
-    sensor_msgs
-    geometry_msgs
-    tf2
-    tf2_ros
-    tf2_geometry_msgs
-    cv_bridge
-    image_transport )
+# Needs OpenCV's contrib aruco module, which some OpenCV builds (e.g. conda-forge,
+# used for native macOS builds) don't ship. Skipped when it is missing.
+include(CheckIncludeFileCXX)
+set(CMAKE_REQUIRED_INCLUDES ${OpenCV_INCLUDE_DIRS})
+check_include_file_cxx("opencv2/aruco.hpp" HAS_OPENCV_ARUCO)
+unset(CMAKE_REQUIRED_INCLUDES)
+if(HAS_OPENCV_ARUCO)
+    add_executable(tag_detection_node
+        "src/tag_detection_node.cpp"
+        "src/core/tag_detection.cpp" )
+    target_include_directories(tag_detection_node PUBLIC
+        ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_BINARY_DIR}/generated )
+    target_link_libraries(tag_detection_node
+        csm_metrics::stats
+        ${cardinal_perception_custom_types}
+        Eigen3::Eigen
+        opencv_core
+        opencv_imgproc
+        opencv_calib3d
+        opencv_aruco )
+    target_compile_definitions(tag_detection_node
+        PRIVATE GEOM_UTIL_USE_OPENCV=1
+        PRIVATE GEOM_UTIL_USE_ROS=1
+        PRIVATE USE_GTSAM_PGO=0 )
+    auto_target_dependencies(tag_detection_node
+        csm_utils
+        rclcpp
+        sensor_msgs
+        geometry_msgs
+        tf2
+        tf2_ros
+        tf2_geometry_msgs
+        cv_bridge
+        image_transport )
+else()
+    message(WARNING "opencv2/aruco.hpp not found: not building tag_detection_node")
+endif()
 
 # --- Path Planning Client Node ------------------------------------------------
 add_executable(pplan_client_node src/pplan_client_node.cpp)
@@ -214,9 +225,11 @@ ament_package()
 
 install(TARGETS
     perception_node
-    tag_detection_node
     pplan_client_node
     DESTINATION lib/${PROJECT_NAME} )
+if(HAS_OPENCV_ARUCO)
+    install(TARGETS tag_detection_node DESTINATION lib/${PROJECT_NAME} )
+endif()
 install(DIRECTORY
     config
     launch
