@@ -491,7 +491,8 @@ void TransformSynchronizer<P>::updateMap()
     using namespace util::geom::cvt::ops;
     using namespace util::tsq;
 
-    typename TrajectoryFilterT::TStamped_<typename TrajectoryFilterT::MeasPair>
+    typename TrajectoryFilterT::template TStamped_<
+        typename TrajectoryFilterT::MeasPair>
         filtered_meas = this->trajectory_filter.getFiltered();
 
     typename PoseTf3::Tf_T absolute_tf, match_tf;
