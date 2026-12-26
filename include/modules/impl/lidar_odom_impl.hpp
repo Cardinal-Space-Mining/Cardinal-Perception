@@ -234,6 +234,11 @@ LidarOdometry<PT>::LidarOdometryParam::LidarOdometryParam(rclcpp::Node& node)
         std::sqrt(std::numeric_limits<double>::max()));
     util::declare_param(
         node,
+        "dlo.gicp.s2m.robust_distance",
+        this->gicps2m_robust_dist_,
+        0.);
+    util::declare_param(
+        node,
         "dlo.gicp.s2m.max_iterations",
         this->gicps2m_max_iter_,
         64);
@@ -324,6 +329,7 @@ void LidarOdometry<PT>::initState()
     this->gicp.setCorrespondenceRandomness(
         this->param.gicps2m_k_correspondences_);
     this->gicp.setMaxCorrespondenceDistance(this->param.gicps2m_max_corr_dist_);
+    this->gicp.setRobustDistance(this->param.gicps2m_robust_dist_);
     this->gicp.setMaximumIterations(this->param.gicps2m_max_iter_);
     this->gicp.setTransformationEpsilon(this->param.gicps2m_transformation_ep_);
     this->gicp.setEuclideanFitnessEpsilon(

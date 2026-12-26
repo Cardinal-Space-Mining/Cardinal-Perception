@@ -277,6 +277,7 @@ protected:
 
         int gicps2m_k_correspondences_;
         double gicps2m_max_corr_dist_;
+        double gicps2m_robust_dist_;
         int gicps2m_max_iter_;
         double gicps2m_transformation_ep_;
         double gicps2m_euclidean_fitness_ep_;

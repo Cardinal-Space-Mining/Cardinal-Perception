@@ -48,6 +48,9 @@
 namespace nano_gicp
 {
 
+/* Of a point's covariance across its surface, against 1 along it (m^2). */
+constexpr double PLANE_VARIANCE = 1e-3;
+
 template<typename PointSource, typename PointTarget>
 NanoGICP<PointSource, PointTarget>::NanoGICP()
 {
@@ -58,6 +61,7 @@ NanoGICP<PointSource, PointTarget>::NanoGICP()
 #endif
 
     k_correspondences_ = 20;
+    robust_distance_ = 0.;
     reg_name_ = "NanoGICP";
     corr_dist_threshold_ = std::numeric_limits<float>::max();
 
@@ -69,6 +73,12 @@ NanoGICP<PointSource, PointTarget>::NanoGICP()
 template<typename PointSource, typename PointTarget>
 NanoGICP<PointSource, PointTarget>::~NanoGICP()
 {
+}
+
+template<typename PointSource, typename PointTarget>
+void NanoGICP<PointSource, PointTarget>::setRobustDistance(double distance)
+{
+    robust_distance_ = distance;
 }
 
 template<typename PointSource, typename PointTarget>
@@ -257,6 +267,21 @@ void NanoGICP<PointSource, PointTarget>::update_correspondences(
 
         mahalanobis_[i] = RCR.inverse();
         mahalanobis_[i](3, 3) = 0.0f;
+
+        if (robust_distance_ > 0.)
+        {
+            // a surface's covariance has PLANE_VARIANCE across it, and the two
+            // points' add up
+            const Eigen::Vector4d error =
+                (target_->at(target_index).getVector4fMap() -
+                 pt.getVector4fMap())
+                    .template cast<double>();
+            const double cost = error.transpose() * mahalanobis_[i] * error;
+            const double scale =
+                robust_distance_ * robust_distance_ / (2. * PLANE_VARIANCE);
+            const double weight = scale / (scale + cost);
+            mahalanobis_[i] *= weight * weight;
+        }
     }
 }
 
@@ -437,7 +462,7 @@ bool NanoGICP<PointSource, PointTarget>::calculate_covariances(
                 default:
                     throw std::runtime_error("Here must not be reached");
                 case RegularizationMethod::PLANE:
-                    values = Eigen::Vector3d(1, 1, 1e-3);
+                    values = Eigen::Vector3d(1, 1, PLANE_VARIANCE);
                     break;
                 case RegularizationMethod::MIN_EIG:
                     values = svd.singularValues().array().max(1e-3);
