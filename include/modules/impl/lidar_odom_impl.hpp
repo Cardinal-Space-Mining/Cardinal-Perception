@@ -780,8 +780,9 @@ bool LidarOdometry<PT>::getNextPose(const std::optional<Mat4f>& align_estimate)
     // Get the global S2S transform
     this->propagateS2S(T_s2s_local);
 
-    // reuse covariances from s2s for s2m
-    this->gicp.source_covs_ = this->gicp_s2s.target_covs_;
+    // reuse the current scan's covariances from s2s for s2m (the s2s source: it only
+    // becomes the target with swapSourceAndTarget() below)
+    this->gicp.source_covs_ = this->gicp_s2s.source_covs_;
 
     //
     // FRAME-TO-SUBMAP
