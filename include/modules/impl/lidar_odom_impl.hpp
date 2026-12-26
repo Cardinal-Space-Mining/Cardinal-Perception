@@ -436,10 +436,12 @@ typename LidarOdometry<PT>::IterationStatus LidarOdometry<PT>::processScan(
     this->setInputSources();
 
     // Get the next pose via IMU + S2S + S2M
+    const Vec3f prev_translation = this->state.translation;
     if(!this->getNextPose(align_estimate))
     {
         return {};
     }
+    this->updateVelocity(prev_translation);
 
     // Transform point cloud
     this->transformCurrentScan();
@@ -835,6 +837,21 @@ bool LidarOdometry<PT>::getNextPose(const std::optional<Mat4f>& align_estimate)
     *this->target_cloud = *this->current_scan;
 
     return true;
+}
+
+/* A single step's velocity has the noise of two poses over 50 ms (~5 cm/s), so
+ * it is smoothed over about 4 scans. */
+template<typename PT>
+void LidarOdometry<PT>::updateVelocity(const Vec3f& prev_translation)
+{
+    constexpr float NEWEST_WEIGHT = 0.3f;
+
+    const float step_s = static_cast<float>(
+        this->state.curr_frame_stamp - this->state.prev_frame_stamp);
+    const Vec3f step = this->state.rotq.conjugate() *
+                       (this->state.translation - prev_translation);
+    this->state.velocity +=
+        NEWEST_WEIGHT * (step / step_s - this->state.velocity);
 }
 
 template<typename PT>

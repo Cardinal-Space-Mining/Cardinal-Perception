@@ -92,10 +92,6 @@ public:
         FloatT* stddev = nullptr,
         FloatT* dr = nullptr) const;
     Quat getDelta(TimeFloatT start, TimeFloatT end) const;
-    bool getNormalizedOffsets(
-        util::tsq::TSQ<Quat>& dest,
-        TimeFloatT t1,
-        TimeFloatT t2) const;
 
     inline bool hasSamples() const { return !this->raw_buffer.empty(); }
     inline bool isCalibrated() const { return this->is_calibrated; }
@@ -402,70 +398,6 @@ typename ImuIntegrator<F>::Quat ImuIntegrator<F>::getDelta(
     }
 
     return q;
-}
-
-template<typename F>
-bool ImuIntegrator<F>::getNormalizedOffsets(
-    util::tsq::TSQ<Quat>& dest,
-    TimeFloatT t1,
-    TimeFloatT t2) const
-{
-    std::unique_lock imu_lock{this->mtx};
-
-    size_t oldest = util::tsq::binarySearchIdx(this->orient_buffer, t1);
-    size_t newest = util::tsq::binarySearchIdx(this->orient_buffer, t2);
-    if (oldest == this->orient_buffer.size() && oldest > 0)
-    {
-        oldest--;
-    }
-    if (newest > 0)
-    {
-        newest--;
-    }
-    if (newest == oldest)
-    {
-        return false;  // cannot lerp with only 1 sample
-    }
-
-    if (oldest - newest > 1)  // copy the internal samples
-    {
-        dest.assign(
-            this->orient_buffer.begin() + (newest > t2 ? newest + 1 : newest),
-            this->orient_buffer.begin() + (oldest < t1 ? oldest : oldest + 1));
-
-        for (auto& e : dest)
-        {
-            e.first = (e.first - t1) / (t2 - t1);
-        }
-    }
-
-    const auto& a = this->orient_buffer[oldest];
-    const auto& b = this->orient_buffer[oldest - 1];
-    const auto& c = this->orient_buffer[newest + 1];
-    const auto& d = this->orient_buffer[newest];
-
-    dest.emplace_back();
-    dest.emplace_front();
-    auto& start = dest.back();
-    auto& end = dest.front();
-
-    start.first = 0.;
-    end.first = 1.;
-    start.second =
-        a.second.slerp((t1 - a.first) / (b.first - a.first), b.second)
-            .normalized();
-    end.second = c.second.slerp((t2 - c.first) / (d.first - c.first), d.second)
-                     .normalized();
-
-    Quat inv_ref = dest.back().second.conjugate();
-    dest.back().second = Quat::Identity();
-
-    for (size_t i = 0; i < dest.size() - 1; i++)
-    {
-        (dest[i].second *= inv_ref).normalize();
-    }
-
-    return true;
 }
 
 template<typename F>

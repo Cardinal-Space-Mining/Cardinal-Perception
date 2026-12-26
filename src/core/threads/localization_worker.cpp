@@ -238,7 +238,8 @@ void LocalizationWorker::scan_callback(
         *scan,
         this->base_frame,
         this->tf_buffer,
-        this->imu_sampler);
+        this->imu_sampler,
+        this->lidar_odom.velocity());
 
     this->scan_preproc.swapOutputPoints(lo_cloud);
     lidar_to_base_tf.pose

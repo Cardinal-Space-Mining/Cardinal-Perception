@@ -142,6 +142,9 @@ public:
 
     inline double currStamp() const { return this->state.curr_frame_stamp; }
     inline double prevStamp() const { return this->state.prev_frame_stamp; }
+    /* Linear velocity in the base's own axes (m/s), averaged over the last few
+     * scans. */
+    inline const Vec3f& velocity() const { return this->state.velocity; }
 
 protected:
     void initState();
@@ -163,6 +166,7 @@ protected:
         int k,
         const std::vector<int>& frames);
 
+    void updateVelocity(const Vec3f& prev_translation);
     void transformCurrentScan();
     void updateKeyframes();
 
@@ -206,6 +210,7 @@ protected:
         double keyframe_thresh_dist_{0.};
 
         Vec3f translation{Vec3f::Zero()};
+        Vec3f velocity{Vec3f::Zero()};
         Quatf rotq{Quatf::Identity()};
         Quatf last_rotq{Quatf::Identity()};
         Quatf last_kf_rotq{Quatf::Identity()};
