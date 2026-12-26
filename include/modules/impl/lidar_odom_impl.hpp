@@ -973,7 +973,7 @@ void LidarOdometry<PT>::pushSubmapIndices(
     const std::vector<int>& frames)
 {
     // make sure dists is not empty
-    if (dists.empty())
+    if (dists.empty() || k <= 0)
     {
         return;
     }
@@ -1005,7 +1005,8 @@ void LidarOdometry<PT>::pushSubmapIndices(
         throw std::logic_error("logic error in priority queue size!");
     }
 
-    for (int i = 0; i < k; i++)
+    // there may be fewer than k
+    while (!pq.empty())
     {
         this->submap_kf_idx_curr.insert(frames[pq.top().second]);
         pq.pop();
