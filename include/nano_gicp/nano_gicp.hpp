@@ -92,6 +92,9 @@ public:
     void setNumThreads(int n);
     void setCorrespondenceRandomness(int k);
     void setRegularizationMethod(RegularizationMethod method);
+    /* Matches this far off the target's surface (m) count a quarter, further
+     * ones less and less (Geman-McClure). 0: all count the same. */
+    void setRobustDistance(double distance);
 
     virtual void swapSourceAndTarget() override;
     virtual void clearSource() override;
@@ -159,6 +162,7 @@ public:
 protected:
     int num_threads_;
     int k_correspondences_;
+    double robust_distance_;
 
     RegularizationMethod regularization_method_;
 

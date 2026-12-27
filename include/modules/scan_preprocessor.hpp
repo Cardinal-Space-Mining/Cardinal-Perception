@@ -41,8 +41,10 @@
 
 #include <config.hpp>
 
+#include <array>
 #include <mutex>
 #include <string>
+#include <algorithm>
 #include <vector>
 #include <utility>
 #include <string_view>
@@ -71,8 +73,6 @@
 #include <util/cloud_ops.hpp>
 
 #include "imu_integrator.hpp"
-
-#define DESKEW_ROT_THRESH_RAD 1e-3
 
 
 namespace csm
@@ -110,6 +110,7 @@ public:
     using Box3f = Eigen::AlignedBox3f;
     using Mat4f = Eigen::Matrix4f;
     using Iso3f = Eigen::Isometry3f;
+    using Vec3f = Eigen::Vector3f;
 
 public:
     enum
@@ -118,6 +119,11 @@ public:
         PREPROC_PERFORM_DESKEW = 0b010,
         PREPROC_EXPORT_NULL_RAYS = 0b100
     };
+
+    // times through a sweep at which the motion is worked out when deskewing
+    static constexpr size_t NUM_DESKEW_STEPS = 50;
+    // point times further apart than this aren't one sweep's
+    static constexpr double MAX_SWEEP_DURATION_S = 0.25;
 
 public:
     ScanPreprocessor() = default;
@@ -134,7 +140,8 @@ public:
         const PointCloudMsg& scan,
         const std::string& target_frame_id,
         const tf2_ros::Buffer& tf_buffer,
-        const ImuIntegrator<ImuFloatT>& imu_samples);
+        const ImuIntegrator<ImuFloatT>& imu_samples,
+        const Vec3f& velocity = Vec3f::Zero());
 
 public:
     const PointCloudT& getInputPoints() const;
@@ -165,7 +172,14 @@ protected:
     template<int Config_Value, typename ImuFloatT>
     int deskewPoints(
         const PointCloudMsg& scan,
-        const ImuIntegrator<ImuFloatT>& imu_samples);
+        const ImuIntegrator<ImuFloatT>& imu_samples,
+        const Vec3f& velocity);
+    template<typename ImuFloatT>
+    void computeSweepMotion(
+        const ImuIntegrator<ImuFloatT>& imu_samples,
+        double start_s,
+        double duration_s,
+        const Vec3f& velocity);
 
 protected:
     inline void clearAll()
@@ -205,6 +219,9 @@ protected:
     // ray directions (DENSE RANGE --> null_indices)
     RayBuff null_ray_buff;
 
+    // the target frame's motion since the scan's stamp
+    std::array<Iso3f, NUM_DESKEW_STEPS + 1> sweep_motion;
+
     pcl::Indices null_indices;    // FULL RANGE
     pcl::Indices excl_indices;    // FULL RANGE
     pcl::Indices remove_indices;  // FULL RANGE
@@ -232,7 +249,8 @@ int ScanPreprocessor<P, S, R, T>::process(
     const PointCloudMsg& scan,
     const std::string& target_frame_id,
     const tf2_ros::Buffer& tf_buffer,
-    const ImuIntegrator<ImuFloatT>& imu_samples)
+    const ImuIntegrator<ImuFloatT>& imu_samples,
+    const Vec3f& velocity)
 {
     std::lock_guard lock{this->mtx};
 
@@ -257,7 +275,10 @@ int ScanPreprocessor<P, S, R, T>::process(
     }
     if constexpr (Config_Value & PREPROC_PERFORM_DESKEW)
     {
-        if (this->deskewPoints<Config_Value, ImuFloatT>(scan, imu_samples))
+        if (this->deskewPoints<Config_Value, ImuFloatT>(
+                scan,
+                imu_samples,
+                velocity))
         {
             return -3;
         }
@@ -469,11 +490,17 @@ void ScanPreprocessor<P, S, R, T>::computeNullRays(const PointCloudMsg& scan)
     }
 }
 
+/* Moves every point to where it would have been seen from at the scan's stamp,
+ * the time of its first point: by the turn the IMU measured since, and
+ * straight on at the given velocity. A sweep takes 50 ms, in which the robot
+ * turns up to 4 degrees and drives 4 cm. Without this the whole sweep is
+ * matched as if seen at once, so the pose found is the one mid-sweep. */
 template<typename P, typename S, typename R, typename T>
 template<int Config_Value, typename ImuFloatT>
 int ScanPreprocessor<P, S, R, T>::deskewPoints(
     const PointCloudMsg& scan,
-    const ImuIntegrator<ImuFloatT>& imu_samples)
+    const ImuIntegrator<ImuFloatT>& imu_samples,
+    const Vec3f& velocity)
 {
     this->times_buff.clear();
     pcl::fromROSMsg(scan, this->times_buff);
@@ -483,104 +510,83 @@ int ScanPreprocessor<P, S, R, T>::deskewPoints(
         return -1;
     }
 
-    uint64_t min_ts = std::numeric_limits<uint64_t>::max();
-    uint64_t max_ts = std::numeric_limits<uint64_t>::min();
-    for (const auto& t : this->times_buff)
+    const auto [first, last] = std::minmax_element(
+        this->times_buff.begin(),
+        this->times_buff.end(),
+        [](const PointTimeT& a, const PointTimeT& b)
+        { return a.integer_time() < b.integer_time(); });
+    const auto first_time = first->integer_time();
+    const double duration_s =
+        static_cast<double>(last->integer_time() - first_time) /
+        PointTimeT::time_base();
+    if (duration_s > 0. && duration_s < MAX_SWEEP_DURATION_S)
     {
-        if (t.integer_time() < min_ts)
+        this->computeSweepMotion(
+            imu_samples,
+            util::toFloatSeconds(scan.header.stamp),
+            duration_s,
+            velocity);
+
+        const double steps_per_tick =
+            static_cast<double>(NUM_DESKEW_STEPS) /
+            static_cast<double>(last->integer_time() - first_time);
+        const auto motion_at = [&](size_t i) -> const Iso3f&
         {
-            min_ts = t.integer_time();
+            const double step =
+                static_cast<double>(
+                    this->times_buff[i].integer_time() - first_time) *
+                steps_per_tick;
+            return this->sweep_motion[static_cast<size_t>(step + 0.5)];
+        };
+
+        // removed points are all zero, and dropped below
+        for (size_t i = 0; i < this->tf_point_buff.size(); i++)
+        {
+            auto point = this->tf_point_buff.points[i].getVector3fMap();
+            point = motion_at(i) * point;
         }
-        if (t.integer_time() > max_ts)
+        if constexpr (Config_Value & PREPROC_EXPORT_NULL_RAYS)
         {
-            max_ts = t.integer_time();
+            // these are still in the lidar's frame
+            const Eigen::Matrix3f to_target = this->target_tf.linear();
+            for (size_t i = 0; i < this->null_ray_buff.size(); i++)
+            {
+                auto ray = this->null_ray_buff[i].getNormalVector3fMap();
+                ray = to_target.transpose() *
+                      (motion_at(this->null_indices[i]).linear() *
+                       (to_target * ray));
+            }
         }
     }
 
-    double ts_diff_nn = static_cast<double>(
-        max_ts - min_ts);  // 'non-normalized' (ie. not divided by timebase)
-    double beg_range = util::toFloatSeconds(scan.header.stamp);
-    double end_range = beg_range + (ts_diff_nn / PointTimeT::time_base());
-
-    using Quat = typename ImuIntegrator<ImuFloatT>::Quat;
-    util::tsq::TSQ<Quat> offsets;
-    if (imu_samples.getNormalizedOffsets(offsets, beg_range, end_range) &&
-        offsets.front().second.angularDistance(offsets.back().second) >=
-            DESKEW_ROT_THRESH_RAD)
-    {
-        size_t skip_i = 0;
-        size_t null_i = 0;
-        for (size_t i = 0; i < this->point_buff.size(); i++)
-        {
-            pcl::Vector4fMap in_v{nullptr}, out_v{nullptr};
-            if constexpr (Config_Value & PREPROC_EXPORT_NULL_RAYS)
-            {
-                if (!this->null_indices.empty() &&
-                    static_cast<size_t>(this->null_indices[null_i]) == i)
-                {
-                    new(&in_v)
-                        pcl::Vector4fMap{this->null_ray_buff[null_i].data_n};
-                    new(&out_v)
-                        pcl::Vector4fMap{this->null_ray_buff[null_i].data_n};
-                    null_i++;
-                    skip_i++;
-                    goto evaluate_time;
-                }
-            }
-            if (!this->remove_indices.empty() &&
-                static_cast<size_t>(this->remove_indices[skip_i]) == i)
-            {
-                skip_i++;
-                continue;
-            }
-            else
-            {
-                new(&in_v) pcl::Vector4fMap{this->point_buff[i].data};
-                new(&out_v) pcl::Vector4fMap{this->tf_point_buff[i].data};
-                goto evaluate_time;
-            }
-
-        evaluate_time:
-            double rel_t =
-                (static_cast<double>(
-                     this->times_buff[i].integer_time() - min_ts) /
-                 ts_diff_nn);
-
-            Quat q;
-            size_t idx = util::tsq::binarySearchIdx(offsets, rel_t);
-            if (offsets[idx].first == rel_t)
-            {
-                q = offsets[idx].second;
-            }
-            else
-            {
-                const auto& a = offsets[idx];
-                const auto& b = offsets[idx - 1];
-
-                q = a.second.slerp(
-                    (rel_t - a.first) / (b.first - a.first),
-                    b.second);
-            }
-
-            Mat4f rot = Mat4f::Identity();
-            rot.block<3, 3>(0, 0) = q.template cast<float>().toRotationMatrix();
-
-            out_v = rot * in_v;
-        }
-
-        util::removeSelection(this->tf_point_buff, this->remove_indices);
-        pcl::transformPointCloud(
-            this->tf_point_buff,
-            this->tf_point_buff,
-            this->target_tf.matrix());
-    }
-    else
-    {
-        // tf_point_buff already in output frame from export
-        util::removeSelection(this->tf_point_buff, this->remove_indices);
-    }
-
+    util::removeSelection(this->tf_point_buff, this->remove_indices);
     return 0;
+}
+
+/* The target frame's pose at NUM_DESKEW_STEPS + 1 times through the sweep,
+ * relative to its pose at the start. */
+template<typename P, typename S, typename R, typename T>
+template<typename ImuFloatT>
+void ScanPreprocessor<P, S, R, T>::computeSweepMotion(
+    const ImuIntegrator<ImuFloatT>& imu_samples,
+    double start_s,
+    double duration_s,
+    const Vec3f& velocity)
+{
+    for (size_t i = 0; i <= NUM_DESKEW_STEPS; i++)
+    {
+        const double since_start_s = duration_s * i / NUM_DESKEW_STEPS;
+        Iso3f& motion = this->sweep_motion[i];
+        motion.setIdentity();
+        if (i > 0 && imu_samples.hasSamples())
+        {
+            motion.linear() =
+                imu_samples.getDelta(start_s, start_s + since_start_s)
+                    .template cast<float>()
+                    .toRotationMatrix();
+        }
+        motion.translation() = velocity * static_cast<float>(since_start_s);
+    }
 }
 
 

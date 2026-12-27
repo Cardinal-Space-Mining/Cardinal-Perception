@@ -234,6 +234,11 @@ LidarOdometry<PT>::LidarOdometryParam::LidarOdometryParam(rclcpp::Node& node)
         std::sqrt(std::numeric_limits<double>::max()));
     util::declare_param(
         node,
+        "dlo.gicp.s2m.robust_distance",
+        this->gicps2m_robust_dist_,
+        0.);
+    util::declare_param(
+        node,
         "dlo.gicp.s2m.max_iterations",
         this->gicps2m_max_iter_,
         64);
@@ -324,6 +329,7 @@ void LidarOdometry<PT>::initState()
     this->gicp.setCorrespondenceRandomness(
         this->param.gicps2m_k_correspondences_);
     this->gicp.setMaxCorrespondenceDistance(this->param.gicps2m_max_corr_dist_);
+    this->gicp.setRobustDistance(this->param.gicps2m_robust_dist_);
     this->gicp.setMaximumIterations(this->param.gicps2m_max_iter_);
     this->gicp.setTransformationEpsilon(this->param.gicps2m_transformation_ep_);
     this->gicp.setEuclideanFitnessEpsilon(
@@ -436,10 +442,12 @@ typename LidarOdometry<PT>::IterationStatus LidarOdometry<PT>::processScan(
     this->setInputSources();
 
     // Get the next pose via IMU + S2S + S2M
+    const Vec3f prev_translation = this->state.translation;
     if(!this->getNextPose(align_estimate))
     {
         return {};
     }
+    this->updateVelocity(prev_translation);
 
     // Transform point cloud
     this->transformCurrentScan();
@@ -780,8 +788,9 @@ bool LidarOdometry<PT>::getNextPose(const std::optional<Mat4f>& align_estimate)
     // Get the global S2S transform
     this->propagateS2S(T_s2s_local);
 
-    // reuse covariances from s2s for s2m
-    this->gicp.source_covs_ = this->gicp_s2s.target_covs_;
+    // reuse the current scan's covariances from s2s for s2m (the s2s source: it only
+    // becomes the target with swapSourceAndTarget() below)
+    this->gicp.source_covs_ = this->gicp_s2s.source_covs_;
 
     //
     // FRAME-TO-SUBMAP
@@ -834,6 +843,21 @@ bool LidarOdometry<PT>::getNextPose(const std::optional<Mat4f>& align_estimate)
     *this->target_cloud = *this->current_scan;
 
     return true;
+}
+
+/* A single step's velocity has the noise of two poses over 50 ms (~5 cm/s), so
+ * it is smoothed over about 4 scans. */
+template<typename PT>
+void LidarOdometry<PT>::updateVelocity(const Vec3f& prev_translation)
+{
+    constexpr float NEWEST_WEIGHT = 0.3f;
+
+    const float step_s = static_cast<float>(
+        this->state.curr_frame_stamp - this->state.prev_frame_stamp);
+    const Vec3f step = this->state.rotq.conjugate() *
+                       (this->state.translation - prev_translation);
+    this->state.velocity +=
+        NEWEST_WEIGHT * (step / step_s - this->state.velocity);
 }
 
 template<typename PT>
@@ -955,7 +979,7 @@ void LidarOdometry<PT>::pushSubmapIndices(
     const std::vector<int>& frames)
 {
     // make sure dists is not empty
-    if (dists.empty())
+    if (dists.empty() || k <= 0)
     {
         return;
     }
@@ -987,7 +1011,8 @@ void LidarOdometry<PT>::pushSubmapIndices(
         throw std::logic_error("logic error in priority queue size!");
     }
 
-    for (int i = 0; i < k; i++)
+    // there may be fewer than k
+    while (!pq.empty())
     {
         this->submap_kf_idx_curr.insert(frames[pq.top().second]);
         pq.pop();

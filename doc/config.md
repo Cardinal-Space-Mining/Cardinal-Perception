@@ -156,6 +156,8 @@ _Config block:_ `perception`
          - Default: `30`
        * `max_correspondence_distance` (Float) : **Maximum correspondence distance**
          - Default: `0.1`
+       * `robust_distance` (Float) : **Distance off the map's surface (m) at which a match counts a quarter, and less beyond. 0 counts all the same**
+         - Default: `0.0`
        * `max_iterations` (Integer) : **Maximum iterations**
          - Default: `32`
        * `transformation_epsilon` (Float) : **Transformation epsilon**
