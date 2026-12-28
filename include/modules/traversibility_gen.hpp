@@ -42,7 +42,6 @@
 #include <mutex>
 #include <limits>
 #include <vector>
-#include <utility>
 #include <type_traits>
 
 #include <Eigen/Core>
@@ -50,12 +49,13 @@
 #include <pcl/pcl_config.h>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
-#include <pcl/search/kdtree.h>
 
 #include <csm_utils/meta_grid.hpp>
 
 #include <traversibility_def.hpp>
 #include <util/cloud_ops.hpp>
+
+#include "column_index.hpp"
 
 
 namespace csm
@@ -79,7 +79,7 @@ private:
     using Vec3f = Eigen::Vector3f;
     using Vec4f = Eigen::Vector4f;
 
-    using IndicesPair = std::pair<uint32_t, pcl::index_t>;
+    using ColumnIndexT = ColumnIndex<TravPoint_T>;
 
 public:
     using MapPointT = MapPoint_T;
@@ -141,15 +141,26 @@ protected:
         const Vec3f& map_grav_vec,
         const Vec3f& source_pos);
 
+    void addVoxelPoints(const MapPointCloud& map_points);
+    void selectAvoidPoints(const Vec3f& map_grav_vec);
+    void fillEmptyColumns(float source_height);
+    void spreadAvoidPoints();
+    void weighTravPoints(const Vec3f& map_grav_vec);
+
 protected:
-    pcl::search::KdTree<TravPointT> interp_search_tree;
-    pcl::search::KdTree<TravPointT> trav_search_tree;
+    struct VoxelSum
+    {
+        Vec3f position{Vec3f::Zero()};
+        int num_points{0};
+    };
+
+protected:
     util::GridMeta<float> vox_grid;
-    std::vector<IndicesPair> cell_pt_indices;
-    std::vector<int32_t> interp_index_map;
+    std::vector<VoxelSum> voxel_sums;
+    std::vector<bool> column_is_used;
 
     TravPointCloud points;
-    typename TravPointCloud::Ptr points_ptr;
+    ColumnIndexT column_index;
 
     pcl::Indices
         trav_selection,  // set of points that are traversible (excluding spread)
@@ -186,9 +197,6 @@ protected:
 #define TRAVERSIBILITY_GEN_INSTANTIATE_CLASS_TEMPLATE(MAP_POINT_TYPE, TRAV_POINT_TYPE) \
     template class csm::perception::                                \
         TraversibilityGenerator<MAP_POINT_TYPE, TRAV_POINT_TYPE>;
-
-#define TRAVERSIBILITY_GEN_INSTANTIATE_PCL_DEPENDENCIES(MAP_POINT_TYPE, TRAV_POINT_TYPE) \
-    template class pcl::search::KdTree<TRAV_POINT_TYPE>;
 // clang-format on
 
 #endif

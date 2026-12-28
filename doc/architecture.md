@@ -42,7 +42,14 @@ Normals are only worked out for points that a beam meets, and only if the points
 What is out of the LiDAR's view (the robot itself hides half of its surroundings) stays as it was last seen, and is sorted out when the robot looks there again.
 
 ### Traversibility Generation
-(Not implemented yet!)
+Turns the map around the robot into a grid of points with a cost each (`TraversibilityGenerator`):
+1. Take the mean of the map points in every voxel that has enough of them.
+2. Points with too steep a difference in height around them are obstacles.
+3. Columns of the grid without a point get one, as high as the nearest ones are on average.
+4. Points near an obstacle are possibly traversible, the less the nearer.
+5. The cost of the others is how rough and how steep it is around them.
+
+Neighbors are looked up by column (`ColumnIndex`).
 
 ### Trajectory Generation
 (Not implemented yet!)
