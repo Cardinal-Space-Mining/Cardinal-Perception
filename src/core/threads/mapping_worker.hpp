@@ -47,11 +47,14 @@
 
 #include <rclcpp/rclcpp.hpp>
 
+#include <std_msgs/msg/header.hpp>
+
+#include <pcl/point_cloud.h>
+
 #include <csm_utils/pub_map.hpp>
 #include <csm_utils/synchronization.hpp>
 
 #include <modules/kfc_map.hpp>
-#include <modules/map_octree.hpp>
 
 #include "shared_resources.hpp"
 #include "../perception_presets.hpp"
@@ -67,10 +70,6 @@ class MappingWorker
     friend class PerceptionNode;
 
     using RclNode = rclcpp::Node;
-
-    template<typename PointT>
-    using SparseMap =
-        KFCMap<PointT, MapOctree<PointT, MAP_OCTREE_STORE_NORMALS>>;
 
 public:
     MappingWorker(RclNode& node);
@@ -96,6 +95,17 @@ protected:
     void mapping_thread_worker();
     void mapping_callback(MappingResources& buff);
 
+    /* Publishes the clouds that are only there to be looked at. */
+    void publishClouds(
+        const pcl::PointCloud<MappingPointType>& filtered_scan,
+        const std_msgs::msg::Header::_stamp_type& stamp);
+    template<typename PointT>
+    void publishCloud(
+        const std::string& topic,
+        const pcl::PointCloud<PointT>& cloud,
+        const std_msgs::msg::Header::_stamp_type& stamp);
+    bool hasCloudSubscribers(const std::string& topic);
+
 protected:
     RclNode& node;
     util::GenericPubMap pub_map;
@@ -108,7 +118,7 @@ protected:
 
     std::atomic<bool> threads_running{false};
 
-    SparseMap<MappingPointType> sparse_map;
+    KFCMap<MappingPointType> sparse_map;
     util::ResourcePipeline<MappingResources> mapping_resources;
     util::ResourcePipeline<TraversibilityResources>* traversibility_resources{
         nullptr};

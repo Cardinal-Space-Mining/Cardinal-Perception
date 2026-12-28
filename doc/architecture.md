@@ -17,19 +17,25 @@ The localization solution consists of two components: LiDAR odometry and fiducia
 3. A `cardinal_perception/msg/TagsTransform` topic which defaults to `"/tags_detections"` in both nodes. This is only relevant when using the AprilTag detector node to provide global measurements, which can be parameter-disabled by setting `use_tag_detections` to `false` or compile-time disabled by using setting the `PERCEPTION_USE_TAG_DETECTION_PIPELINE` macro to `0`.
 
 ### Terrain Mapping
-Terrain mapping attempts to model the real world utilizing a set of cartesian points. The map itself is stored as a pointcloud, and indexed using a specialized octree which automatically voxelizes all points in the same leaf and allows for direct deletion of points/leaves. Point-deletion is calculating using the custom-developed "KDTree Frustum Collision" (KFC) mapping model, which provides (more or less) realtime mapping using just LiDAR scans. This stage does not have any additonal ROS subscriptions but works directly off of buffers which are reused from the localization stage, as well as the most recent localization results.
+Terrain mapping models the surfaces around the robot with a set of points. They are kept in a voxel map: at most one point per voxel, each the mean of the scan points that fell there. The points are removed again when later scans show that they are gone, by the custom-developed "KDTree Frustum Collision" (KFC) model, which only needs the LiDAR scans and their poses. This stage has no ROS subscriptions of its own but works directly off of buffers which are reused from the localization stage, as well as the most recent localization results.
 
 ![mapping overview](mapping-v050.svg)
 
+*(The picture is of v0.5.0, which stored the map in an octree and searched it with a KDTree.)*
+
 #### KFC Map Iteration Steps
-1. Assemble submap from global map using distance from current LiDAR scanner position.
-2. Calculate the direction to each submap point from the LiDAR position, and normalize to be of unit length.
-3. Build a KDTree from the global submap direction vectors.
-4. Calculate the direction to each scan point from the LiDAR position, and normalize to be of unit length. For each point, complete a range search in the submap KDTree to find points within the "frustum cone" for the current LiDAR ray.
-5. Apply the collision model to determine which points should be deleted (points that are closer than the scan point get deleted).
-6. Perform delete operation on global map.
-7. Add scan points to global map.
-8. Optimize the underlying octree structure.
+1. Remove map points that are out of bounds.
+2. Calculate the direction and length of each scan point's beam from the LiDAR position, and sort the beams into a table by direction (`BeamIndex`).
+3. For each map point within `delete_max_range`, look up the beams that pass within `frustum_search_radius` and `radial_distance_thresh` of it. If the points around it form a plane, what counts is where the beam meets that plane.
+4. Decide what happens to the point:
+    * a beam ends on it: it stays, whatever the others say;
+    * a beam ends beyond it: it is removed;
+    * a beam ends up to `replace_depth` in front of it: it is removed, since the surface has moved;
+    * a beam ends further in front of it: it is out of sight, and stays. If it was hardly ever hit it is removed after a while, since reflections appear below the ground;
+    * no beam meets it, but the next one below passes underneath and carries on: it is in the air, and is removed if that keeps happening. The rings of the LiDAR are far apart, so this is what clears most of what somebody leaves behind who walked by.
+5. Add the scan points within `add_max_range` to the voxel map (`VoxelMap`).
+
+Normals are only worked out for points that a beam meets, and only if the points around them have changed.
 
 ### Traversibility Generation
 (Not implemented yet!)
@@ -37,4 +43,4 @@ Terrain mapping attempts to model the real world utilizing a set of cartesian po
 ### Trajectory Generation
 (Not implemented yet!)
 
-__*Last updated: 1/19/26*__
+__*Last updated: 12/28/26*__

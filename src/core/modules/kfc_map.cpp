@@ -10,22 +10,9 @@
 
 
 using namespace csm::perception;
-using MapOctreeType = MapOctree<MappingPointType, MAP_OCTREE_STORE_NORMALS>;
 
-KFC_MAP_INSTANTIATE_CLASS_TEMPLATE(
-    MappingPointType,
-    MapOctreeType)
+KFC_MAP_INSTANTIATE_CLASS_TEMPLATE(MappingPointType)
 
 #if PERCEPTION_USE_NULL_RAY_DELETION
-KFC_MAP_INSTANTIATE_UPDATE_FUNC_TEMPLATE(
-    MappingPointType,
-    MapOctreeType,
-    KF_COLLISION_DEFAULT_PARAMS,
-    RayDirectionType)
-#else
-KFC_MAP_INSTANTIATE_UPDATE_FUNC_TEMPLATE(
-    MappingPointType,
-    MapOctreeType,
-    KF_COLLISION_DEFAULT_PARAMS,
-    pcl::Axis)
+KFC_MAP_INSTANTIATE_UPDATE_FUNC_TEMPLATE(MappingPointType, RayDirectionType)
 #endif
