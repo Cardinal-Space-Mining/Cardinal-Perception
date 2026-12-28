@@ -55,7 +55,6 @@ void VoxelMap<P>::clear()
     this->voxels.clear();
     this->removed_indices.clear();
     this->blocks.clear();
-    this->last_block = nullptr;
 }
 
 template<typename P>
@@ -97,7 +96,7 @@ void VoxelMap<P>::remove(int32_t index)
 
     voxel.is_removed = true;
     this->setIndex(voxel.key, -1);
-    this->outdateNormals(voxel.key);
+    this->outdateSurfaces(voxel.key);
     this->removed_indices.push_back(index);
 }
 
@@ -196,7 +195,7 @@ void VoxelMap<P>::createVoxel(const PointT& point, const Vec3i& key)
     voxel.num_points = 1;
 
     this->setIndex(key, static_cast<int32_t>(this->voxels.size()) - 1);
-    this->outdateNormals(key);
+    this->outdateSurfaces(key);
 }
 
 template<typename P>
@@ -206,8 +205,8 @@ void VoxelMap<P>::mergePoint(Voxel& voxel, const PointT& point)
     {
         voxel.num_points++;
     }
-    voxel.num_sweeps_hidden = 0;
-    voxel.num_beams_beneath = 0;
+    voxel.num_misses = 0;
+    voxel.num_doubts = 0;
 
     // the mean, until there are enough points: then recent ones count for more
     const float share =
@@ -239,23 +238,23 @@ void VoxelMap<P>::mergePoint(Voxel& voxel, const PointT& point)
 // --- Normals -----------------------------------------------------------------
 
 template<typename P>
-void VoxelMap<P>::outdateNormals(const Vec3i& key)
+void VoxelMap<P>::outdateSurfaces(const Vec3i& key)
 {
     this->forEachAround(
         key,
         NORMAL_REACH,
         [this](int32_t index)
-        { this->voxels[index].is_normal_outdated = true; });
+        { this->voxels[index].is_surface_outdated = true; });
 }
 
 template<typename P>
-void VoxelMap<P>::updateNormal(Voxel& voxel) const
+void VoxelMap<P>::updateSurface(Voxel& voxel) const
 {
-    if (!voxel.is_normal_outdated)
+    if (!voxel.is_surface_outdated)
     {
         return;
     }
-    voxel.is_normal_outdated = false;
+    voxel.is_surface_outdated = false;
     voxel.is_flat = false;
     voxel.normal.setZero();
 
@@ -278,6 +277,7 @@ void VoxelMap<P>::updateNormal(Voxel& voxel) const
                 num_points++;
             }
         });
+    voxel.num_neighbors = static_cast<uint8_t>(num_points - 1);
     if (num_points < MIN_NORMAL_POINTS)
     {
         return;
@@ -285,8 +285,8 @@ void VoxelMap<P>::updateNormal(Voxel& voxel) const
 
     // --- The plane through them ----------------------------------------------
     const Vec3f mean = sum / num_points;
-    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3f> solver{
-        sum_of_squares / num_points - mean * mean.transpose()};
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3f> solver;
+    solver.computeDirect(sum_of_squares / num_points - mean * mean.transpose());
     const Vec3f variances = solver.eigenvalues();
 
     voxel.normal = solver.eigenvectors().col(0);
@@ -337,17 +337,8 @@ template<typename P>
 typename VoxelMap<P>::Block* VoxelMap<P>::findBlock(
     const Vec3i& block_key) const
 {
-    if (!this->last_block || this->last_block_key != block_key)
-    {
-        const auto found = this->blocks.find(block_key);
-        if (found == this->blocks.end())
-        {
-            return nullptr;
-        }
-        this->last_block = found->second.get();
-        this->last_block_key = block_key;
-    }
-    return this->last_block;
+    const auto found = this->blocks.find(block_key);
+    return found == this->blocks.end() ? nullptr : found->second.get();
 }
 
 template<typename P>
@@ -370,14 +361,18 @@ void VoxelMap<P>::setIndex(const Vec3i& key, int32_t index)
         block = new_block.get();
     }
 
-    int32_t& current_index = block->indices[indexInBlock(key)];
+    const int index_in_block = indexInBlock(key);
+    uint8_t& used_row = block->used_rows[index_in_block >> 3];
+    const uint8_t bit = static_cast<uint8_t>(1 << (index_in_block & 7));
+    used_row = index >= 0 ? used_row | bit : used_row & ~bit;
+
+    int32_t& current_index = block->indices[index_in_block];
     block->num_voxels += (index >= 0) - (current_index >= 0);
     current_index = index;
 
     if (block->num_voxels <= 0)
     {
         this->blocks.erase(block_key);
-        this->last_block = nullptr;
     }
 }
 
@@ -413,17 +408,16 @@ void VoxelMap<P>::forEachAround(
                 const Vec3i corner = block_key * BLOCK_SIDE;
                 const Vec3i from = (min_key - corner).cwiseMax(0);
                 const Vec3i to = (max_key - corner).cwiseMin(BLOCK_SIDE - 1);
+                const uint32_t z_bits = (2u << to.z()) - (1u << from.z());
                 for (int x = from.x(); x <= to.x(); x++)
                 {
                     for (int y = from.y(); y <= to.y(); y++)
                     {
                         const int32_t* row = block->indices + (x << 6 | y << 3);
-                        for (int z = from.z(); z <= to.z(); z++)
+                        uint32_t used = block->used_rows[x << 3 | y] & z_bits;
+                        for (; used; used &= used - 1)
                         {
-                            if (row[z] >= 0)
-                            {
-                                function(row[z]);
-                            }
+                            function(row[std::countr_zero(used)]);
                         }
                     }
                 }
@@ -437,65 +431,6 @@ typename VoxelMap<P>::Vec3f VoxelMap<P>::minCornerOf(const Block& block) const
 {
     return block.key.template cast<float>() *
            (this->resolution * static_cast<float>(BLOCK_SIDE));
-}
-
-template<typename P>
-template<typename Function_T>
-void VoxelMap<P>::forEachInRange(
-    const Vec3f& center,
-    float range,
-    Function_T&& function) const
-{
-    const Vec3f block_size = Vec3f::Constant(this->resolution * BLOCK_SIDE);
-    for (const auto& [key, block] : this->blocks)
-    {
-        const Vec3f block_min = this->minCornerOf(*block);
-        const Vec3f nearest =
-            center.cwiseMax(block_min).cwiseMin(block_min + block_size);
-        if ((nearest - center).squaredNorm() > range * range)
-        {
-            continue;
-        }
-        for (const int32_t index : block->indices)
-        {
-            if (index >= 0)
-            {
-                function(index);
-            }
-        }
-    }
-}
-
-template<typename P>
-template<typename Function_T>
-void VoxelMap<P>::forEachInBox(
-    const Vec3f& min,
-    const Vec3f& max,
-    Function_T&& function) const
-{
-    const Vec3f block_size = Vec3f::Constant(this->resolution * BLOCK_SIDE);
-    for (const auto& [key, block] : this->blocks)
-    {
-        const Vec3f block_min = this->minCornerOf(*block);
-        if ((block_min.array() > max.array()).any() ||
-            ((block_min + block_size).array() < min.array()).any())
-        {
-            continue;
-        }
-        for (const int32_t index : block->indices)
-        {
-            if (index < 0)
-            {
-                continue;
-            }
-            const auto position = this->voxels[index].point.getArray3fMap();
-            if ((position >= min.array()).all() &&
-                (position <= max.array()).all())
-            {
-                function(index);
-            }
-        }
-    }
 }
 
 };  // namespace perception

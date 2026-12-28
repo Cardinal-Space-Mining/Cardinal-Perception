@@ -163,23 +163,31 @@ void KFCMap<PointT>::addPoints(const Vec3f& origin, const PointCloudT& points)
 template<typename PointT>
 void KFCMap<PointT>::collide(const Vec3f& origin, UpdateResult& result)
 {
-    const uint32_t beneath_turn = this->update_count % BENEATH_INTERVAL;
+    const int32_t num_voxels = static_cast<int32_t>(this->voxel_map.size());
 
+    // threads would save about a ms per sweep here, but OpenMP's keep a core
+    // busy while they wait for the next one
     this->gone_indices.clear();
-    this->voxel_map.forEachInRange(
-        origin,
-        this->params.delete_max_range,
-        [&](int32_t index)
+    for (int32_t index = 0; index < num_voxels; index++)
+    {
+        Voxel& voxel = this->voxel_map.at(index);
+        const Vec3f position = voxel.point.getVector3fMap() - origin;
+        const float range = position.norm();
+        if (range > this->params.delete_max_range || range <= 0.f)
         {
-            const bool check_beneath =
-                this->params.ring_spacing > 0.f &&
-                static_cast<uint32_t>(index) % BENEATH_INTERVAL == beneath_turn;
-            if (this->isGone(this->voxel_map.at(index), origin, check_beneath))
-            {
-                this->gone_indices.push_back(index);
-            }
-            result.points_searched++;
-        });
+            continue;
+        }
+
+        const bool is_its_turn =
+            (static_cast<uint32_t>(index) + this->update_count) %
+                CHECK_INTERVAL ==
+            0;
+        if (this->isGone(voxel, position, range, is_its_turn))
+        {
+            this->gone_indices.push_back(index);
+        }
+        result.points_searched++;
+    }
 
     for (const int32_t index : this->gone_indices)
     {
@@ -188,19 +196,15 @@ void KFCMap<PointT>::collide(const Vec3f& origin, UpdateResult& result)
     result.points_deleted = static_cast<uint32_t>(this->gone_indices.size());
 }
 
+/* @param position Where the point is from the LiDAR.
+ * @param is_its_turn Whether to check what isn't checked in every sweep. */
 template<typename PointT>
 bool KFCMap<PointT>::isGone(
     Voxel& voxel,
-    const Vec3f& origin,
-    bool check_beneath)
+    const Vec3f& position,
+    float range,
+    bool is_its_turn) const
 {
-    const Vec3f position = voxel.point.getVector3fMap() - origin;
-    const float range = position.norm();
-    if (range > this->params.delete_max_range || range <= 0.f)
-    {
-        return false;
-    }
-
     const auto heading = BeamIndex::headingOf(position / range);
     Evidence evidence;
     this->beam_index.forEachNear(
@@ -210,30 +214,27 @@ bool KFCMap<PointT>::isGone(
 
     if (evidence.is_hit)
     {
-        voxel.num_sweeps_hidden = 0;
-        voxel.num_beams_beneath = 0;
+        voxel.num_misses = 0;
+        voxel.num_doubts = 0;
         return false;
     }
     if (evidence.is_passed_through || evidence.is_replaced)
     {
         return true;
     }
-    if (evidence.is_hidden)
+
+    if (evidence.is_just_missed || (is_its_turn && !evidence.is_hidden &&
+                                    this->isPassedBeneath(position, heading)))
     {
-        if (voxel.num_points > MAX_STRAY_POINTS)
-        {
-            return false;
-        }
-        voxel.num_sweeps_hidden++;
-        return voxel.num_sweeps_hidden >= MAX_STRAY_SWEEPS;
+        voxel.num_doubts++;
     }
-    if (check_beneath && this->isPassedBeneath(position, heading))
+    if ((evidence.is_hidden && voxel.num_points <= MAX_STRAY_POINTS) ||
+        (is_its_turn && this->isLone(voxel)))
     {
-        voxel.num_beams_beneath++;
-        return voxel.num_beams_beneath >=
-               std::min<int>(voxel.num_points, MAX_BEAMS_BENEATH);
+        voxel.num_misses++;
     }
-    return false;
+    return voxel.num_doubts >= std::min<int>(voxel.num_points, MAX_DOUBTS) ||
+           voxel.num_misses >= MAX_MISSES;
 }
 
 /* Adds what a beam says about a point at the given position from the LiDAR. */
@@ -245,12 +246,17 @@ void KFCMap<PointT>::judge(
     Voxel& voxel,
     Evidence& evidence) const
 {
+    const float resolution = this->voxel_map.getResolution();
+
     // --- Does it touch the point? --------------------------------------------
     const float along = position.dot(beam.direction);
     const float aside = (position - along * beam.direction).norm();
     if (aside > this->params.radial_dist_thresh ||
         aside > this->params.frustum_search_radius * range)
     {
+        evidence.is_just_missed |=
+            aside <= NEAR_MISS_RATIO * this->params.radial_dist_thresh &&
+            this->isJustMissed(beam, position, along, aside, voxel);
         return;
     }
 
@@ -258,17 +264,19 @@ void KFCMap<PointT>::judge(
     // without a surface, the point faces the beam
     float crossing = along;
     float incidence = 1.f;
-    this->voxel_map.updateNormal(voxel);
+    this->voxel_map.updateSurface(voxel);
     if (voxel.is_flat)
     {
         const float slope = beam.direction.dot(voxel.normal);
         incidence = std::abs(slope);
         if (incidence < MIN_INCIDENCE)
         {
+            evidence.is_passed_through |=
+                beam.length - along > 2.f * resolution;
             return;
         }
         crossing = position.dot(voxel.normal) / slope;
-        if (std::abs(crossing - along) > 2.f * this->voxel_map.getResolution())
+        if (std::abs(crossing - along) > 2.f * resolution)
         {
             // it goes past the point, and meets the surface elsewhere
             return;
@@ -278,7 +286,7 @@ void KFCMap<PointT>::judge(
     // --- Where does it end? --------------------------------------------------
     const float beyond = beam.length - crossing;
     const float distance = std::abs(beyond) * incidence;
-    if (std::abs(beyond) <= this->voxel_map.getResolution() ||
+    if (std::abs(beyond) <= resolution ||
         distance <= this->params.surface_width * 0.5f)
     {
         evidence.is_hit = true;
@@ -297,11 +305,53 @@ void KFCMap<PointT>::judge(
     }
 }
 
+/* Whether a beam that passes a point this close goes on behind it, and not just
+ * to the surface that the point is on. */
+template<typename PointT>
+bool KFCMap<PointT>::isJustMissed(
+    const Beam& beam,
+    const Vec3f& position,
+    float along,
+    float aside,
+    Voxel& voxel) const
+{
+    const float resolution = this->voxel_map.getResolution();
+    if (beam.length - along <= resolution + MIN_BEYOND_RATIO * aside)
+    {
+        return false;
+    }
+
+    this->voxel_map.updateSurface(voxel);
+    if (voxel.num_neighbors >= MIN_SAFE_NEIGHBORS)
+    {
+        return false;
+    }
+    // infinitely long beams leave every surface but those along them
+    const Vec3f end = beam.direction * std::min(beam.length, 1e3f) - position;
+    return !voxel.is_flat ||
+           std::abs(end.dot(voxel.normal)) > 1.5f * resolution;
+}
+
+template<typename PointT>
+bool KFCMap<PointT>::isLone(Voxel& voxel) const
+{
+    if (voxel.num_points > MAX_LONE_POINTS)
+    {
+        return false;
+    }
+    this->voxel_map.updateSurface(voxel);
+    return voxel.num_neighbors < MIN_LONE_NEIGHBORS;
+}
+
 template<typename PointT>
 bool KFCMap<PointT>::isPassedBeneath(
     const Vec3f& position,
     const BeamIndex::Heading& heading) const
 {
+    if (this->params.ring_spacing <= 0.f)
+    {
+        return false;
+    }
     const Beam* beam =
         this->beam_index.findBeneath(heading, this->params.ring_spacing);
     if (!beam)
@@ -329,11 +379,14 @@ void KFCMap<PointT>::extractPoints(
     std::unique_lock<std::mutex> lock{this->mtx};
 
     output.points.clear();
-    const auto& voxels = this->voxel_map.getVoxels();
-    this->voxel_map.forEachInBox(
-        min,
-        max,
-        [&](int32_t index) { output.points.push_back(voxels[index].point); });
+    for (const Voxel& voxel : this->voxel_map.getVoxels())
+    {
+        const auto position = voxel.point.getArray3fMap();
+        if ((position >= min.array()).all() && (position <= max.array()).all())
+        {
+            output.points.push_back(voxel.point);
+        }
+    }
     output.width = output.points.size();
     output.height = 1;
     output.is_dense = true;

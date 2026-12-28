@@ -39,6 +39,7 @@
 
 #pragma once
 
+#include <bit>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -82,18 +83,20 @@ public:
         PointT point;
         Vec3i key;
 
-        // the surface around, see updateNormal()
+        // the surface around and the points that it is made from, see
+        // updateSurface()
         Vec3f normal{Vec3f::Zero()};
+        uint8_t num_neighbors{0};
         bool is_flat{false};
-        bool is_normal_outdated{true};
+        bool is_surface_outdated{true};
 
         bool is_removed{false};
         uint16_t num_points{0};
 
-        // since the last point: sweeps that ended well in front of this, and
-        // times that a beam was found to pass straight below
-        uint8_t num_sweeps_hidden{0};
-        uint8_t num_beams_beneath{0};
+        // since the last point: how often it was found hidden or alone, and how
+        // often a beam passed that makes it unlikely
+        uint8_t num_misses{0};
+        uint8_t num_doubts{0};
     };
 
 public:
@@ -124,17 +127,7 @@ public:
     void crop(const Vec3f& min, const Vec3f& max);
 
     /* Fits a plane to the points around, for voxels where that changed. */
-    void updateNormal(Voxel& voxel) const;
-
-    /* Calls function(int32_t index) for all voxels in the blocks that reach
-     * into the sphere. */
-    template<typename Function_T>
-    void forEachInRange(const Vec3f& center, float range, Function_T&& function)
-        const;
-    /* The same for a box. */
-    template<typename Function_T>
-    void forEachInBox(const Vec3f& min, const Vec3f& max, Function_T&& function)
-        const;
+    void updateSurface(Voxel& voxel) const;
 
 protected:
     static constexpr int BLOCK_SIDE = 8;
@@ -160,6 +153,9 @@ protected:
 
         Vec3i key;
         int num_voxels{0};
+        // a bit for every voxel there is, by x and y, so that empty ones are
+        // skipped fast
+        uint8_t used_rows[BLOCK_SIDE * BLOCK_SIDE]{};
         int32_t indices[BLOCK_SIZE];
     };
 
@@ -180,7 +176,7 @@ protected:
     int32_t findMergeable(const PointT& point, const Vec3i& key) const;
     void createVoxel(const PointT& point, const Vec3i& key);
     static void mergePoint(Voxel& voxel, const PointT& point);
-    void outdateNormals(const Vec3i& key);
+    void outdateSurfaces(const Vec3i& key);
 
     /* Calls function(int32_t index) for the voxels up to `reach` away. */
     template<typename Function_T>
@@ -195,10 +191,6 @@ protected:
     std::vector<Voxel> voxels;
     std::vector<int32_t> removed_indices;
     std::unordered_map<Vec3i, std::unique_ptr<Block>, KeyHash> blocks;
-
-    // successive lookups are mostly in the same block
-    mutable Vec3i last_block_key{Vec3i::Zero()};
-    mutable Block* last_block{nullptr};
 };
 
 };  // namespace perception

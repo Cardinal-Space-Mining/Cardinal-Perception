@@ -102,8 +102,8 @@ public:
 protected:
     struct Entry
     {
+        uint32_t cell;
         uint32_t beam;
-        int32_t next;
     };
 
     struct ColumnBeam
@@ -125,13 +125,15 @@ protected:
 
     int rowOf(float sin_elevation) const;
     void insertBeam(uint32_t beam, float search_radius);
+    void sortByCell();
 
 protected:
     std::vector<Beam> beams;
 
-    // linked lists of the beams near every cell
-    std::vector<int32_t> first_entries;
-    std::vector<uint32_t> used_cells;
+    // copies of the beams near every cell, one cell after the other, and where
+    // those of each cell begin (and with one more, where the last ones end)
+    std::vector<Beam> beams_by_cell;
+    std::vector<uint32_t> first_beams;
     std::vector<Entry> entries;
     int num_rows{0};
     int num_cols{0};
@@ -153,37 +155,20 @@ inline void BeamIndex::addBeam(const Vec3f& direction, float length)
 
 inline void BeamIndex::build(float search_radius)
 {
-    // --- Reset the table -----------------------------------------------------
-    const int num_rows = std::max(1, static_cast<int>(2.f / search_radius));
-    const int num_cols =
+    this->num_rows = std::max(1, static_cast<int>(2.f / search_radius));
+    this->num_cols =
         std::max(1, static_cast<int>(FULL_TURN / (1.5f * search_radius)));
-    if (num_rows != this->num_rows || num_cols != this->num_cols)
-    {
-        this->num_rows = num_rows;
-        this->num_cols = num_cols;
-        this->first_entries.assign(
-            static_cast<size_t>(num_rows) * static_cast<size_t>(num_cols),
-            -1);
-    }
-    else
-    {
-        for (const uint32_t cell : this->used_cells)
-        {
-            this->first_entries[cell] = -1;
-        }
-    }
-    this->used_cells.clear();
     this->entries.clear();
     for (auto& column : this->columns)
     {
         column.clear();
     }
 
-    // --- Insert --------------------------------------------------------------
     for (uint32_t i = 0; i < this->beams.size(); i++)
     {
         this->insertBeam(i, search_radius);
     }
+    this->sortByCell();
     for (auto& column : this->columns)
     {
         std::sort(
@@ -210,10 +195,10 @@ inline void BeamIndex::forEachNear(
         this->num_cols - 1);
     const int cell = this->rowOf(heading.sin_elevation) * this->num_cols + col;
 
-    for (int32_t i = this->first_entries[cell]; i >= 0;
-         i = this->entries[i].next)
+    const uint32_t end = this->first_beams[cell + 1];
+    for (uint32_t i = this->first_beams[cell]; i < end; i++)
     {
-        function(this->beams[this->entries[i].beam]);
+        function(this->beams_by_cell[i]);
     }
 }
 
@@ -248,17 +233,16 @@ inline float BeamIndex::azimuthOf(const Vec3f& direction)
     // walks around a square instead of a circle, by one per half side
     const float x = direction.x();
     const float y = direction.y();
-    const float abs_x = std::abs(x);
-    const float abs_y = std::abs(y);
-    if (abs_x + abs_y <= 0.f)
+    if (x == 0.f && y == 0.f)
     {
         return 0.f;
     }
-    if (abs_x >= abs_y)
-    {
-        return x > 0.f ? 1.f + y / abs_x : 5.f - y / abs_x;
-    }
-    return y > 0.f ? 3.f - x / abs_y : 7.f + x / abs_y;
+    // which side it is can't be predicted, so this selects instead of branching
+    const bool faces_x = std::abs(x) >= std::abs(y);
+    const float across = faces_x ? y : -x;
+    const float ahead = faces_x ? x : y;
+    const float side = (faces_x ? 1.f : 3.f) + (ahead > 0.f ? 0.f : 4.f);
+    return side + across / ahead;
 }
 
 inline int BeamIndex::columnOf(const Heading& heading)
@@ -310,16 +294,35 @@ inline void BeamIndex::insertBeam(uint32_t beam, float search_radius)
         for (int i = first_col; i <= last_col; i++)
         {
             const int col = (i + this->num_cols) % this->num_cols;
-            const uint32_t cell =
-                static_cast<uint32_t>(row * this->num_cols + col);
-            if (this->first_entries[cell] < 0)
-            {
-                this->used_cells.push_back(cell);
-            }
-            this->entries.push_back(Entry{beam, this->first_entries[cell]});
-            this->first_entries[cell] =
-                static_cast<int32_t>(this->entries.size()) - 1;
+            this->entries.push_back(
+                Entry{static_cast<uint32_t>(row * this->num_cols + col), beam});
         }
+    }
+}
+
+/* Counts how many there are in each cell first, and so knows where they go. */
+inline void BeamIndex::sortByCell()
+{
+    this->first_beams.assign(
+        static_cast<size_t>(this->num_rows) * this->num_cols + 1,
+        0);
+    for (const Entry& entry : this->entries)
+    {
+        this->first_beams[entry.cell]++;
+    }
+    uint32_t end = 0;
+    for (uint32_t& first_beam : this->first_beams)
+    {
+        end += first_beam;
+        first_beam = end;
+    }
+
+    // filled from the back, which moves the ends to the beginnings
+    this->beams_by_cell.resize(this->entries.size());
+    for (const Entry& entry : this->entries)
+    {
+        this->beams_by_cell[--this->first_beams[entry.cell]] =
+            this->beams[entry.beam];
     }
 }
 

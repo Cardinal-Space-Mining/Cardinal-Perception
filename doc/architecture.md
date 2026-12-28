@@ -32,10 +32,14 @@ Terrain mapping models the surfaces around the robot with a set of points. They 
     * a beam ends beyond it: it is removed;
     * a beam ends up to `replace_depth` in front of it: it is removed, since the surface has moved;
     * a beam ends further in front of it: it is out of sight, and stays. If it was hardly ever hit it is removed after a while, since reflections appear below the ground;
-    * no beam meets it, but the next one below passes underneath and carries on: it is in the air, and is removed if that keeps happening. The rings of the LiDAR are far apart, so this is what clears most of what somebody leaves behind who walked by.
+    * no beam meets it, but the next one below passes underneath and carries on: it is in the air, and is removed if that keeps happening. The rings of the LiDAR are far apart, so this is what clears most of what somebody leaves behind who walked by;
+    * a beam just misses it and carries on, and there is little around it: the same;
+    * nothing, but it was hit once or twice only and has hardly any points around it: it is removed after some 40 scans. The LiDAR reports such points between two surfaces, when a beam meets both, and in dust.
 5. Add the scan points within `add_max_range` to the voxel map (`VoxelMap`).
 
-Normals are only worked out for points that a beam meets, and only if the points around them have changed.
+Normals are only worked out for points that a beam meets, and only if the points around them have changed. A plane that the beam runs along isn't taken for a surface, since the LiDAR can't see one that flat: it is a streak of points that something left which moved through the beam.
+
+What is out of the LiDAR's view (the robot itself hides half of its surroundings) stays as it was last seen, and is sorted out when the robot looks there again.
 
 ### Traversibility Generation
 (Not implemented yet!)

@@ -81,7 +81,11 @@ namespace perception
  *     by leaves in the gaps between the sensor's rings, which hardly any beam
  *     goes through. Ground, and anything that stands on it, stays. This is less
  *     certain, so it takes as many such beams as the point was hit before, up to
- *     a few.
+ *     a few. The same goes for beams that only just miss a point with little
+ *     around it.
+ *  4. Nothing, for a while, and it was hit once or twice with hardly anything
+ *     around it: it was never there. The LiDAR reports such points when a beam
+ *     meets two surfaces at once, and in dust.
  * A beam that ends on the point settles the matter in its favor. */
 template<typename Point_T>
 class KFCMap
@@ -161,34 +165,57 @@ protected:
     {
         bool is_hit{false};
         bool is_passed_through{false};
+        bool is_just_missed{false};
         bool is_replaced{false};
         bool is_hidden{false};
     };
 
-    // points of up to so many hits are removed after so many sweeps out of sight
+    // points of up to so many hits don't stay out of sight
     static constexpr int MAX_STRAY_POINTS = 5;
-    static constexpr int MAX_STRAY_SWEEPS = 10;
-    // beams below that a point can withstand at most
-    static constexpr int MAX_BEAMS_BENEATH = 10;
-    // 3. is checked for one in so many points per sweep
-    static constexpr uint32_t BENEATH_INTERVAL = 3;
+    // nor do those of up to so many hits with fewer neighbors than this stay
+    static constexpr int MAX_LONE_POINTS = 2;
+    static constexpr int MIN_LONE_NEIGHBORS = 4;
+    // times that either is found so before it is removed
+    static constexpr int MAX_MISSES = 12;
+    // doubts (3.) that a point can withstand at most
+    static constexpr int MAX_DOUBTS = 10;
+    // just missed is up to so many times radial_dist_thresh, and counts for
+    // points with fewer neighbors than this
+    static constexpr float NEAR_MISS_RATIO = 2.f;
+    static constexpr int MIN_SAFE_NEIGHBORS = 8;
+    // beams beneath and lone points are checked for one in so many points per
+    // sweep
+    static constexpr uint32_t CHECK_INTERVAL = 3;
     // how much further than its distance to the point a beam below has to go
     static constexpr float MIN_BEYOND_RATIO = 3.f;
-    // beams flatter than this against a surface say nothing about it (sine)
-    static constexpr float MIN_INCIDENCE = 0.02f;
+    // the sensor doesn't see surfaces flatter than this (sine): what looks like
+    // one is a streak of points along the beams, which somebody left who walked
+    // through them, or an edge that they grazed
+    static constexpr float MIN_INCIDENCE = 0.05f;
 
 protected:
     void addBeams(const Vec3f& origin, const PointCloudT& points);
     UpdateResult finishUpdate(const Vec3f& origin, const PointCloudT& points);
 
     void collide(const Vec3f& origin, UpdateResult& result);
-    bool isGone(Voxel& voxel, const Vec3f& origin, bool check_beneath);
+    bool isGone(
+        Voxel& voxel,
+        const Vec3f& position,
+        float range,
+        bool is_its_turn) const;
     void judge(
         const Beam& beam,
         const Vec3f& position,
         float range,
         Voxel& voxel,
         Evidence& evidence) const;
+    bool isJustMissed(
+        const Beam& beam,
+        const Vec3f& position,
+        float along,
+        float aside,
+        Voxel& voxel) const;
+    bool isLone(Voxel& voxel) const;
     bool isPassedBeneath(
         const Vec3f& position,
         const BeamIndex::Heading& heading) const;
