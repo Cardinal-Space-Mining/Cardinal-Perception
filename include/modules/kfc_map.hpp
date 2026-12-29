@@ -149,9 +149,10 @@ public:
     /* Overwrites the output with the points inside of a box. */
     void extractPoints(const Vec3f& min, const Vec3f& max, PointCloudT& output)
         const;
-    /* Overwrites the output with all points and their normals, which are zero
-     * where there is no telling. */
-    void extractAll(pcl::PointCloud<pcl::PointNormal>& output) const;
+    /* Overwrites the output with all points and their normals, which face where
+     * the LiDAR was, and are zero where there is no telling. Brings the normals
+     * up to date for that. */
+    void extractAll(pcl::PointCloud<pcl::PointNormal>& output);
 
     inline size_t numPoints() const { return this->voxel_map.size(); }
     inline size_t numBlocks() const { return this->voxel_map.numBlocks(); }

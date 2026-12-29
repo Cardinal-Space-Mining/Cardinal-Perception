@@ -152,7 +152,7 @@ void KFCMap<PointT>::addPoints(const Vec3f& origin, const PointCloudT& points)
             (position > this->bounds_min.array()).all() &&
             (position < this->bounds_max.array()).all())
         {
-            this->voxel_map.addPoint(point);
+            this->voxel_map.addPoint(point, origin);
         }
     }
 }
@@ -393,17 +393,21 @@ void KFCMap<PointT>::extractPoints(
 }
 
 template<typename PointT>
-void KFCMap<PointT>::extractAll(pcl::PointCloud<pcl::PointNormal>& output) const
+void KFCMap<PointT>::extractAll(pcl::PointCloud<pcl::PointNormal>& output)
 {
     std::unique_lock<std::mutex> lock{this->mtx};
 
     output.points.clear();
     output.points.reserve(this->voxel_map.size());
-    for (const Voxel& voxel : this->voxel_map.getVoxels())
+    const int32_t num_voxels = static_cast<int32_t>(this->voxel_map.size());
+    for (int32_t index = 0; index < num_voxels; index++)
     {
+        Voxel& voxel = this->voxel_map.at(index);
+        this->voxel_map.updateShownNormal(voxel);
+
         auto& point = output.points.emplace_back();
         point.getVector3fMap() = voxel.point.getVector3fMap();
-        point.getNormalVector3fMap() = voxel.normal;
+        point.getNormalVector3fMap() = voxel.shown_normal;
         point.curvature = 0.f;
     }
     output.width = output.points.size();

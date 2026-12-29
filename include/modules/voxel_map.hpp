@@ -97,6 +97,11 @@ public:
         // often a beam passed that makes it unlikely
         uint8_t num_misses{0};
         uint8_t num_doubts{0};
+
+        // only to be shown, see updateShownNormal()
+        Vec3f shown_normal{Vec3f::Zero()};
+        Vec3f seen_from{Vec3f::Zero()};  // where the LiDAR was at the last hit
+        bool is_shown_normal_outdated{true};
     };
 
 public:
@@ -115,8 +120,9 @@ public:
     inline Voxel& at(int32_t index) { return this->voxels[index]; }
 
     /* Merges the point into the voxel beside it, if there is one close enough,
-     * or else into the one it is in. */
-    void addPoint(const PointT& point);
+     * or else into the one it is in.
+     * @param seen_from Where the LiDAR is. */
+    void addPoint(const PointT& point, const Vec3f& seen_from);
 
     /* Marks a voxel as removed. Indices stay valid until compact(). */
     void remove(int32_t index);
@@ -128,6 +134,11 @@ public:
 
     /* Fits a plane to the points around, for voxels where that changed. */
     void updateSurface(Voxel& voxel) const;
+    /* The same for shown_normal, which is on the side that the LiDAR saw. It is
+     * zero if there are too few points around, and a rough guess if they aren't
+     * flat. Apart from the above so that looking at the map doesn't change what
+     * becomes of it. */
+    void updateShownNormal(Voxel& voxel) const;
 
 protected:
     static constexpr int BLOCK_SIDE = 8;
@@ -174,7 +185,7 @@ protected:
     void setIndex(const Vec3i& key, int32_t index);
 
     int32_t findMergeable(const PointT& point, const Vec3i& key) const;
-    void createVoxel(const PointT& point, const Vec3i& key);
+    int32_t createVoxel(const PointT& point, const Vec3i& key);
     static void mergePoint(Voxel& voxel, const PointT& point);
     void outdateSurfaces(const Vec3i& key);
 

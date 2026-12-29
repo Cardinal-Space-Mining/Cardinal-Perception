@@ -65,7 +65,7 @@ void VoxelMap<P>::reconfigure(float resolution)
 }
 
 template<typename P>
-void VoxelMap<P>::addPoint(const PointT& point)
+void VoxelMap<P>::addPoint(const PointT& point, const Vec3f& seen_from)
 {
     const Vec3i key = this->keyOf(point.getVector3fMap());
 
@@ -77,12 +77,13 @@ void VoxelMap<P>::addPoint(const PointT& point)
 
     if (index < 0)
     {
-        this->createVoxel(point, key);
+        index = this->createVoxel(point, key);
     }
     else
     {
         mergePoint(this->voxels[index], point);
     }
+    this->voxels[index].seen_from = seen_from;
 }
 
 template<typename P>
@@ -187,15 +188,17 @@ int32_t VoxelMap<P>::findMergeable(const PointT& point, const Vec3i& key) const
 }
 
 template<typename P>
-void VoxelMap<P>::createVoxel(const PointT& point, const Vec3i& key)
+int32_t VoxelMap<P>::createVoxel(const PointT& point, const Vec3i& key)
 {
+    const int32_t index = static_cast<int32_t>(this->voxels.size());
     Voxel& voxel = this->voxels.emplace_back();
     voxel.point = point;
     voxel.key = key;
     voxel.num_points = 1;
 
-    this->setIndex(key, static_cast<int32_t>(this->voxels.size()) - 1);
+    this->setIndex(key, index);
     this->outdateSurfaces(key);
+    return index;
 }
 
 template<typename P>
@@ -244,7 +247,10 @@ void VoxelMap<P>::outdateSurfaces(const Vec3i& key)
         key,
         NORMAL_REACH,
         [this](int32_t index)
-        { this->voxels[index].is_surface_outdated = true; });
+        {
+            this->voxels[index].is_surface_outdated = true;
+            this->voxels[index].is_shown_normal_outdated = true;
+        });
 }
 
 template<typename P>
@@ -294,6 +300,26 @@ void VoxelMap<P>::updateSurface(Voxel& voxel) const
     voxel.is_flat = variances[0] < MAX_ROUGHNESS * MAX_ROUGHNESS &&
                     variances[1] > MIN_FLATNESS * variances[0] &&
                     variances[1] > MIN_WIDTH_RATIO * variances[2];
+}
+
+template<typename P>
+void VoxelMap<P>::updateShownNormal(Voxel& voxel) const
+{
+    if (voxel.is_shown_normal_outdated)
+    {
+        voxel.is_shown_normal_outdated = false;
+        Voxel surface = voxel;
+        surface.is_surface_outdated = true;
+        this->updateSurface(surface);
+        voxel.shown_normal = surface.normal;
+    }
+
+    // the fit gives either side, at random
+    const Vec3f to_lidar = voxel.seen_from - voxel.point.getVector3fMap();
+    if (voxel.shown_normal.dot(to_lidar) < 0.f)
+    {
+        voxel.shown_normal = -voxel.shown_normal;
+    }
 }
 
 
