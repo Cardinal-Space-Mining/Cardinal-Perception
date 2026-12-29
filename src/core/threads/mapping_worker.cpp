@@ -39,6 +39,10 @@
 
 #include "mapping_worker.hpp"
 
+#include <cmath>
+#include <vector>
+#include <algorithm>
+
 #include <Eigen/Core>
 
 #include <pcl/point_cloud.h>
@@ -47,6 +51,8 @@
 #include <pcl_conversions/pcl_conversions.h>
 
 #include <sensor_msgs/msg/point_cloud2.hpp>
+
+#include <cardinal_perception/msg/surface_patch.hpp>
 
 #include <csm_metrics/profiling.hpp>
 #include <csm_utils/geometry.hpp>
@@ -60,6 +66,7 @@ using namespace util::geom::cvt::ops;
 using Vec3f = Eigen::Vector3f;
 
 using PointCloudMsg = sensor_msgs::msg::PointCloud2;
+using SurfacePatchMsg = cardinal_perception::msg::SurfacePatch;
 
 
 namespace csm
@@ -87,6 +94,12 @@ void MappingWorker::configure(
     this->map_crop_vertical_range = map_crop_vertical_range;
     this->map_export_horizontal_range = map_export_horizontal_range;
     this->map_export_vertical_range = map_export_vertical_range;
+}
+
+void MappingWorker::setSurfacePatch(bool enabled, double complete_period_s)
+{
+    this->surface_complete_period_s = complete_period_s;
+    this->surface_patch_enabled = enabled;
 }
 
 util::ResourcePipeline<MappingResources>& MappingWorker::getInput()
@@ -240,7 +253,7 @@ void MappingWorker::mapping_callback(MappingResources& buff)
             x.stamp = util::toFloatSeconds(buff.raw_scan->header.stamp);
             this->traversibility_resources->unlockInputAndNotify(x);
         }
-        else if (this->hasCloudSubscribers("traversibility_points"))
+        else if (this->hasSubscribers("traversibility_points"))
         {
             thread_local pcl::PointCloud<MappingPointType> trav_points;
             this->sparse_map.extractPoints(search_min, search_max, trav_points);
@@ -258,6 +271,9 @@ void MappingWorker::mapping_callback(MappingResources& buff)
     }
 
     this->publishClouds(*filtered_scan_t, buff.raw_scan->header.stamp);
+    this->publishSurface(
+        buff.base_to_odom.pose.vec.z(),
+        buff.raw_scan->header.stamp);
 
     this->pub_map.publish<std_msgs::msg::Float64>(
         "metrics/mapping/search_pointset",
@@ -280,14 +296,14 @@ void MappingWorker::publishClouds(
 {
 #if PERCEPTION_PUBLISH_FULL_MAP > 0
     // the whole map is a lot to copy for nobody
-    if (this->hasCloudSubscribers("map_cloud"))
+    if (this->hasSubscribers("map_cloud"))
     {
         thread_local pcl::PointCloud<pcl::PointNormal> map_cloud;
         this->sparse_map.extractAll(map_cloud);
         this->publishCloud("map_cloud", map_cloud, stamp);
     }
 #endif
-    if (this->hasCloudSubscribers("filtered_scan"))
+    if (this->hasSubscribers("filtered_scan"))
     {
         this->publishCloud("filtered_scan", filtered_scan, stamp);
     }
@@ -318,10 +334,71 @@ void MappingWorker::publishCloud(
 }
 
 /* Also advertises the topic, so that there is something to subscribe to. */
-bool MappingWorker::hasCloudSubscribers(const std::string& topic)
+template<typename MsgT>
+bool MappingWorker::hasSubscribers(const std::string& topic)
 {
-    const auto publisher = this->pub_map.getPub<PointCloudMsg>(topic);
+    const auto publisher = this->pub_map.getPub<MsgT>(topic);
     return publisher && publisher->get_subscription_count() > 0;
+}
+
+
+// --- Surface -----------------------------------------------------------------
+
+void MappingWorker::publishSurface(
+    float robot_z,
+    const std_msgs::msg::Header::_stamp_type& stamp)
+{
+    const bool was_watched = this->is_surface_watched;
+    this->is_surface_watched =
+        this->surface_patch_enabled &&
+        this->hasSubscribers<SurfacePatchMsg>("surface_patch");
+    if (this->is_surface_watched != was_watched)
+    {
+        this->sparse_map.trackSurface(this->is_surface_watched);
+    }
+    if (!this->is_surface_watched)
+    {
+        return;
+    }
+
+    const double stamp_s = util::toFloatSeconds(stamp);
+    const double age_s = stamp_s - this->last_complete_surface_s;
+    // the clock goes backwards when a recording starts again
+    const bool is_complete =
+        !was_watched || age_s < 0. || age_s >= this->surface_complete_period_s;
+
+    thread_local std::vector<KFCMap<MappingPointType>::SurfaceColumn> columns;
+    const float min_z = robot_z - this->map_crop_vertical_range;
+    const float max_z = robot_z + this->map_crop_vertical_range;
+    // also when all of it is wanted, since that starts the next one
+    this->sparse_map.extractChangedSurface(min_z, max_z, columns);
+    if (is_complete)
+    {
+        this->sparse_map.extractSurface(min_z, max_z, columns);
+        this->last_complete_surface_s = stamp_s;
+    }
+
+    SurfacePatchMsg message;
+    message.header.stamp = stamp;
+    message.header.frame_id = this->odom_frame;
+    message.resolution = this->sparse_map.voxelSize();
+    message.is_complete = is_complete;
+    message.x.reserve(columns.size());
+    message.y.reserve(columns.size());
+    message.height.reserve(columns.size());
+    message.num_hits.reserve(columns.size());
+    for (const auto& column : columns)
+    {
+        message.x.push_back(static_cast<int16_t>(column.key.x()));
+        message.y.push_back(static_cast<int16_t>(column.key.y()));
+        message.height.push_back(
+            std::isnan(column.height)
+                ? SurfacePatchMsg::NO_SURFACE
+                : static_cast<int16_t>(std::lround(column.height * 1000.f)));
+        message.num_hits.push_back(
+            static_cast<uint8_t>(std::min(column.num_points, 255u)));
+    }
+    this->pub_map.publish("surface_patch", message);
 }
 
 };  // namespace perception

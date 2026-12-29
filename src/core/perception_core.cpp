@@ -117,6 +117,10 @@ public:
     float dust_filter_max_range;
     float dust_filter_min_intensity;
 
+    // surface patch
+    bool surface_patch_enabled;
+    double surface_patch_complete_period;
+
     // trajectory filter
     double trjf_sample_window_s;
     double trjf_filter_window_s;
@@ -260,6 +264,12 @@ std::ostream& operator<<(std::ostream& os, const PerceptionConfig& config)
        << "\n"
        << align("Max Range") << config.dust_filter_max_range << " meters\n"
        << align("Min Intensity") << config.dust_filter_min_intensity << "\n"
+       << " |\n"
+       << " +- SURFACE PATCH\n"
+       << align("Enabled") << (config.surface_patch_enabled ? "true" : "false")
+       << "\n"
+       << align("Complete Period") << config.surface_patch_complete_period
+       << " seconds\n"
        << " |\n"
        << " +- TRAJECTORY FILTER\n"
        << align("Sample Window") << config.trjf_sample_window_s << " seconds\n"
@@ -426,6 +436,13 @@ void PerceptionNode::updateDustFilter()
             this->get_parameter("dust_filter.min_intensity").as_double()));
 }
 
+void PerceptionNode::updateSurfacePatch()
+{
+    this->mapping_worker.setSurfacePatch(
+        this->get_parameter("surface_patch.enabled").as_bool(),
+        this->get_parameter("surface_patch.complete_period").as_double());
+}
+
 void PerceptionNode::getParams(PerceptionConfig& config)
 {
     util::declare_param(this, "map_frame_id", config.map_frame, "map");
@@ -503,17 +520,33 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         config.dust_filter_min_intensity,
         52428.);
     this->updateDustFilter();
+
+    // --- SURFACE PATCH -------------------------------------------------------
+    util::declare_param(
+        this,
+        "surface_patch.enabled",
+        config.surface_patch_enabled,
+        false);
+    util::declare_param(
+        this,
+        "surface_patch.complete_period",
+        config.surface_patch_complete_period,
+        5.);
+    this->updateSurfacePatch();
+
     this->params_changed_callback = this->add_post_set_parameters_callback(
         [this](const std::vector<rclcpp::Parameter>& params)
         {
-            const bool is_ours = std::any_of(
-                params.begin(),
-                params.end(),
-                [](const rclcpp::Parameter& param)
-                { return param.get_name().starts_with("dust_filter."); });
-            if (is_ours)
+            for (const rclcpp::Parameter& param : params)
             {
-                this->updateDustFilter();
+                if (param.get_name().starts_with("dust_filter."))
+                {
+                    this->updateDustFilter();
+                }
+                else if (param.get_name().starts_with("surface_patch."))
+                {
+                    this->updateSurfacePatch();
+                }
             }
         });
 

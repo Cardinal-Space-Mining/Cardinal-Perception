@@ -59,6 +59,7 @@ void KFCMap<PointT>::applyParams(const Params& params, float voxel_size)
     if (voxel_size > 0.f && voxel_size != this->voxel_map.getResolution())
     {
         this->voxel_map.reconfigure(voxel_size);
+        this->touched_columns.clear();
     }
 }
 
@@ -152,7 +153,12 @@ void KFCMap<PointT>::addPoints(const Vec3f& origin, const PointCloudT& points)
             (position > this->bounds_min.array()).all() &&
             (position < this->bounds_max.array()).all())
         {
-            this->voxel_map.addPoint(point, origin);
+            const int32_t index = this->voxel_map.addPoint(point, origin);
+            if (this->is_surface_tracked)
+            {
+                this->touched_columns.push_back(
+                    this->voxel_map.at(index).key.template head<2>());
+            }
         }
     }
 }
@@ -191,6 +197,11 @@ void KFCMap<PointT>::collide(const Vec3f& origin, UpdateResult& result)
 
     for (const int32_t index : this->gone_indices)
     {
+        if (this->is_surface_tracked)
+        {
+            this->touched_columns.push_back(
+                this->voxel_map.at(index).key.template head<2>());
+        }
         this->voxel_map.remove(index);
     }
     result.points_deleted = static_cast<uint32_t>(this->gone_indices.size());
@@ -413,6 +424,80 @@ void KFCMap<PointT>::extractAll(pcl::PointCloud<pcl::PointNormal>& output)
     output.width = output.points.size();
     output.height = 1;
     output.is_dense = true;
+}
+
+template<typename PointT>
+void KFCMap<PointT>::trackSurface(bool is_tracked)
+{
+    std::unique_lock<std::mutex> lock{this->mtx};
+
+    this->is_surface_tracked = is_tracked;
+    this->touched_columns.clear();
+}
+
+template<typename PointT>
+void KFCMap<PointT>::extractChangedSurface(
+    float min_z,
+    float max_z,
+    std::vector<SurfaceColumn>& output)
+{
+    std::unique_lock<std::mutex> lock{this->mtx};
+
+    this->summarizeColumns(this->touched_columns, min_z, max_z, output);
+    this->touched_columns.clear();
+}
+
+template<typename PointT>
+void KFCMap<PointT>::extractSurface(
+    float min_z,
+    float max_z,
+    std::vector<SurfaceColumn>& output)
+{
+    std::unique_lock<std::mutex> lock{this->mtx};
+
+    std::vector<Vec2i> columns;
+    columns.reserve(this->voxel_map.size());
+    for (const Voxel& voxel : this->voxel_map.getVoxels())
+    {
+        columns.push_back(voxel.key.template head<2>());
+    }
+    this->summarizeColumns(columns, min_z, max_z, output);
+    // those that only have something outside of the given heights
+    std::erase_if(
+        output,
+        [](const SurfaceColumn& column) { return std::isnan(column.height); });
+}
+
+template<typename PointT>
+void KFCMap<PointT>::summarizeColumns(
+    std::vector<Vec2i>& columns,
+    float min_z,
+    float max_z,
+    std::vector<SurfaceColumn>& output) const
+{
+    const std::vector<Voxel>& voxels = this->voxel_map.getVoxels();
+
+    output.clear();
+    this->voxel_map.forEachColumn(
+        columns,
+        min_z,
+        max_z,
+        [&](const Vec2i& key, const std::vector<int32_t>& indices)
+        {
+            SurfaceColumn& column = output.emplace_back();
+            column.key = key;
+            for (const int32_t index : indices)
+            {
+                const float z = voxels[index].point.z;
+                // comparisons with NaN are false
+                if (z - column.height > MAX_SURFACE_GAP)
+                {
+                    break;
+                }
+                column.height = std::fmax(column.height, z);
+                column.num_points += voxels[index].num_points;
+            }
+        });
 }
 
 };  // namespace perception

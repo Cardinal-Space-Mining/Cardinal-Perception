@@ -44,6 +44,11 @@
                 "max_range": 1.7,
                 "min_intensity": 52428.0
             },
+            "surface_patch":
+            {
+                "enabled": false,
+                "complete_period": 5.0
+            },
             "trajectory_filter":
             {
                 "sampling_window_s": 0.6,

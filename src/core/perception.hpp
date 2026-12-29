@@ -104,6 +104,8 @@ protected:
     /* Hands the parameters of dust_filter to the localization. Unlike the
      * others they can be changed while the node runs. */
     void updateDustFilter();
+    /* The same for surface_patch and the mapping. */
+    void updateSurfacePatch();
     void initPubSubs(PerceptionConfig& cfg);
     void printStartup(PerceptionConfig& cfg);
 

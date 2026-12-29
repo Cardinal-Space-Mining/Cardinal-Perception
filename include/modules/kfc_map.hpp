@@ -97,6 +97,7 @@ public:
     using PointCloudT = pcl::PointCloud<PointT>;
     using VoxelMapT = VoxelMap<PointT>;
 
+    using Vec2i = Eigen::Vector2i;
     using Vec3f = Eigen::Vector3f;
 
     struct Params
@@ -123,6 +124,16 @@ public:
     {
         uint32_t points_searched{0};
         uint32_t points_deleted{0};
+    };
+
+    /* What is seen of a column of voxels from above. */
+    struct SurfaceColumn
+    {
+        // covers key * voxel_size to (key + 1) * voxel_size
+        Vec2i key;
+        // NaN if there is nothing
+        float height{std::numeric_limits<float>::quiet_NaN()};
+        uint32_t num_points{0};
     };
 
 public:
@@ -154,6 +165,24 @@ public:
      * up to date for that. */
     void extractAll(pcl::PointCloud<pcl::PointNormal>& output);
 
+    /* Whether to keep note of the columns that change, for
+     * extractChangedSurface(). Off by default. */
+    void trackSurface(bool is_tracked);
+    /* Overwrites the output with the columns that sweeps have touched since the
+     * last call, those that nothing is left of included. Columns that went out
+     * of bounds aren't. Only looks between the given heights, and doesn't take
+     * what hangs in the air above the ground for its surface. */
+    void extractChangedSurface(
+        float min_z,
+        float max_z,
+        std::vector<SurfaceColumn>& output);
+    /* The same with all columns that there are. */
+    void extractSurface(
+        float min_z,
+        float max_z,
+        std::vector<SurfaceColumn>& output);
+
+    inline float voxelSize() const { return this->voxel_map.getResolution(); }
     inline size_t numPoints() const { return this->voxel_map.size(); }
     inline size_t numBlocks() const { return this->voxel_map.numBlocks(); }
 
@@ -193,6 +222,9 @@ protected:
     // one is a streak of points along the beams, which somebody left who walked
     // through them, or an edge that they grazed
     static constexpr float MIN_INCIDENCE = 0.05f;
+    // what is this far (m) above everything below it isn't a part of it: rings
+    // are that far apart on a steep face 1 m away
+    static constexpr float MAX_SURFACE_GAP = 0.1f;
 
 protected:
     void addBeams(const Vec3f& origin, const PointCloudT& points);
@@ -223,6 +255,12 @@ protected:
 
     void addPoints(const Vec3f& origin, const PointCloudT& points);
 
+    void summarizeColumns(
+        std::vector<Vec2i>& columns,
+        float min_z,
+        float max_z,
+        std::vector<SurfaceColumn>& output) const;
+
 protected:
     Params params;
 
@@ -230,6 +268,9 @@ protected:
     BeamIndex beam_index;
     std::vector<int32_t> gone_indices;
     uint32_t update_count{0};
+
+    bool is_surface_tracked{false};
+    std::vector<Vec2i> touched_columns;  // with duplicates
 
     Vec3f bounds_min = Vec3f::Constant(-std::numeric_limits<float>::infinity());
     Vec3f bounds_max = Vec3f::Constant(std::numeric_limits<float>::infinity());

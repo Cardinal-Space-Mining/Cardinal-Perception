@@ -65,7 +65,7 @@ void VoxelMap<P>::reconfigure(float resolution)
 }
 
 template<typename P>
-void VoxelMap<P>::addPoint(const PointT& point, const Vec3f& seen_from)
+int32_t VoxelMap<P>::addPoint(const PointT& point, const Vec3f& seen_from)
 {
     const Vec3i key = this->keyOf(point.getVector3fMap());
 
@@ -84,6 +84,7 @@ void VoxelMap<P>::addPoint(const PointT& point, const Vec3f& seen_from)
         mergePoint(this->voxels[index], point);
     }
     this->voxels[index].seen_from = seen_from;
+    return index;
 }
 
 template<typename P>
@@ -449,6 +450,73 @@ void VoxelMap<P>::forEachAround(
                 }
             }
         }
+    }
+}
+
+template<typename P>
+template<typename Function_T>
+void VoxelMap<P>::forEachColumn(
+    std::vector<Vec2i>& columns,
+    float min_z,
+    float max_z,
+    Function_T&& function) const
+{
+    const auto block_column_of = [](const Vec2i& column)
+    { return Vec2i{column.x() >> 3, column.y() >> 3}; };
+
+    // by block, so that each has to be looked up only once
+    std::sort(
+        columns.begin(),
+        columns.end(),
+        [&](const Vec2i& a, const Vec2i& b)
+        {
+            const Vec2i block_a = block_column_of(a);
+            const Vec2i block_b = block_column_of(b);
+            return std::tuple{block_a.x(), block_a.y(), a.x(), a.y()} <
+                   std::tuple{block_b.x(), block_b.y(), b.x(), b.y()};
+        });
+    columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
+
+    const int min_block_z = this->keyOf(Vec3f{0.f, 0.f, min_z}).z() >> 3;
+    const int max_block_z = this->keyOf(Vec3f{0.f, 0.f, max_z}).z() >> 3;
+
+    std::vector<const Block*> stack;  // of blocks, from the lowest up
+    std::vector<int32_t> indices;
+    for (size_t i = 0; i < columns.size(); i++)
+    {
+        const Vec2i& column = columns[i];
+        const Vec2i block_column = block_column_of(column);
+        if (i == 0 || block_column != block_column_of(columns[i - 1]))
+        {
+            stack.clear();
+            for (int z = min_block_z; z <= max_block_z; z++)
+            {
+                const Block* block = this->findBlock(
+                    Vec3i{block_column.x(), block_column.y(), z});
+                if (block)
+                {
+                    stack.push_back(block);
+                }
+            }
+        }
+
+        indices.clear();
+        const int row_index = (column.x() & 7) << 3 | (column.y() & 7);
+        for (const Block* block : stack)
+        {
+            const int32_t* row = block->indices + (row_index << 3);
+            uint32_t used = block->used_rows[row_index];
+            for (; used; used &= used - 1)
+            {
+                const int32_t index = row[std::countr_zero(used)];
+                const float z = this->voxels[index].point.z;
+                if (z >= min_z && z <= max_z)
+                {
+                    indices.push_back(index);
+                }
+            }
+        }
+        function(column, indices);
     }
 }
 

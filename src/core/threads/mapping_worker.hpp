@@ -44,10 +44,12 @@
 #include <atomic>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <rclcpp/rclcpp.hpp>
 
 #include <std_msgs/msg/header.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
 
 #include <pcl/point_cloud.h>
 
@@ -82,6 +84,9 @@ public:
         float map_crop_vertical_range,
         float map_export_horizontal_range,
         float map_export_vertical_range);
+    /* Can be called while the threads run.
+     * @param complete_period_s How often to publish all of the surface. */
+    void setSurfacePatch(bool enabled, double complete_period_s);
 
     util::ResourcePipeline<MappingResources>& getInput();
     void connectOutput(
@@ -104,7 +109,13 @@ protected:
         const std::string& topic,
         const pcl::PointCloud<PointT>& cloud,
         const std_msgs::msg::Header::_stamp_type& stamp);
-    bool hasCloudSubscribers(const std::string& topic);
+    template<typename MsgT = sensor_msgs::msg::PointCloud2>
+    bool hasSubscribers(const std::string& topic);
+    /* Publishes what the sweep changed of the map's surface, or all of it.
+     * @param robot_z The robot's height, in the middle of what is looked at. */
+    void publishSurface(
+        float robot_z,
+        const std_msgs::msg::Header::_stamp_type& stamp);
 
 protected:
     RclNode& node;
@@ -115,6 +126,12 @@ protected:
     float map_crop_vertical_range{0.f};
     float map_export_horizontal_range{0.f};
     float map_export_vertical_range{0.f};
+
+    std::atomic<bool> surface_patch_enabled{false};
+    std::atomic<double> surface_complete_period_s{0.};
+    // both used by the mapping thread only
+    bool is_surface_watched{false};
+    double last_complete_surface_s{0.};
 
     std::atomic<bool> threads_running{false};
 

@@ -69,11 +69,12 @@ link_directories(${PCL_LIBRARY_DIRS})
 rosidl_generate_interfaces(${PROJECT_NAME}
     "msg/MiningEvalResults.msg"
     "msg/ReflectorHint.msg"
+    "msg/SurfacePatch.msg"
     "msg/TagsTransform.msg"
     "msg/TrajectoryFilterDebug.msg"
     "srv/UpdateMiningEvalMode.srv"
     "srv/UpdatePathPlanningMode.srv"
-    DEPENDENCIES geometry_msgs)
+    DEPENDENCIES geometry_msgs std_msgs)
 
 rosidl_get_typesupport_target(cardinal_perception_custom_types
     ${PROJECT_NAME} rosidl_typesupport_cpp)

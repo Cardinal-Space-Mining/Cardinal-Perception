@@ -40,6 +40,7 @@
 #pragma once
 
 #include <bit>
+#include <tuple>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -76,6 +77,7 @@ class VoxelMap
 public:
     using PointT = Point_T;
     using Vec3f = Eigen::Vector3f;
+    using Vec2i = Eigen::Vector2i;
     using Vec3i = Eigen::Vector3i;
 
     struct Voxel
@@ -121,8 +123,9 @@ public:
 
     /* Merges the point into the voxel beside it, if there is one close enough,
      * or else into the one it is in.
-     * @param seen_from Where the LiDAR is. */
-    void addPoint(const PointT& point, const Vec3f& seen_from);
+     * @param seen_from Where the LiDAR is.
+     * @return The voxel's index. */
+    int32_t addPoint(const PointT& point, const Vec3f& seen_from);
 
     /* Marks a voxel as removed. Indices stay valid until compact(). */
     void remove(int32_t index);
@@ -139,6 +142,17 @@ public:
      * flat. Apart from the above so that looking at the map doesn't change what
      * becomes of it. */
     void updateShownNormal(Voxel& voxel) const;
+
+    /* Calls function(const Vec2i& column, const std::vector<int32_t>& indices)
+     * for each column, given by the x and y of its voxels' keys. The indices
+     * are of its voxels between the given heights, from the lowest up.
+     * Sorts the columns and removes duplicates. */
+    template<typename Function_T>
+    void forEachColumn(
+        std::vector<Vec2i>& columns,
+        float min_z,
+        float max_z,
+        Function_T&& function) const;
 
 protected:
     static constexpr int BLOCK_SIDE = 8;
