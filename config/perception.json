@@ -28,6 +28,10 @@
             "base_frame_id": "${ ROBOT_FRAME_ID }",
             "scan_topic": "${ LIDAR_SCAN_TOPIC }",
             "imu_topic": "${ LIDAR_IMU_TOPIC }",
+            "imu":
+            {
+                "accel_offset": [ 0.681, -0.245, -0.248 ]
+            },
             "tag_usage_mode": 0,
             "metrics_pub_freq": 10.0,
             "exclusion_zones" :
@@ -49,6 +53,12 @@
                     "max_linear_deviation": 0.01,
                     "max_angular_deviation": 0.02
                 }
+            },
+            "map_alignment":
+            {
+                "min_measurements": 10,
+                "max_linear_deviation": 0.05,
+                "max_angular_deviation": 0.05
             },
             "dlo":
             {
@@ -152,7 +162,10 @@
                 "vox_resolution": 0.03,
                 "max_proportion_leftover": 0.05,
                 "min_num_input_points": 300,
-                "min_plane_seg_points": 80
+                "min_plane_seg_points": 80,
+                "level_with_gravity": true,
+                "gravity_window_s": 5.0,
+                "max_boards_lean": 0.26
             },
             "mapping":
             {
@@ -199,6 +212,7 @@
         "lance1":
         {
             "pragma:derived": "lance2",
+            "imu.accel_offset": [ 0.0, 0.0, 0.0 ],
             "exclusion_zones":
             [
                 {
@@ -211,7 +225,8 @@
         "sim":
         {
             "pragma:derived": "lance2",
-            "use_sim_time": true
+            "use_sim_time": true,
+            "imu.accel_offset": [ 0.0, 0.0, 0.0 ]
         },
         "debug":
         {

@@ -140,6 +140,8 @@ protected:
 
     std::atomic<bool> threads_running{false};
     std::atomic<bool> global_alignment_enabled{false};
+    double max_boards_lean{0.26};
+    double gravity_window_s{5.};
 
     ScanPreprocessor<
         OdomPointType,

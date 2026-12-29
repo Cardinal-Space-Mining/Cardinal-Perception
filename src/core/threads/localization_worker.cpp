@@ -40,6 +40,7 @@
 #include "localization_worker.hpp"
 
 #include <memory>
+#include <numbers>
 #include <sstream>
 
 #include <Eigen/Core>
@@ -48,6 +49,7 @@
 
 #include <pcl_conversions/pcl_conversions.h>
 
+#include <std_msgs/msg/float64.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
@@ -148,6 +150,10 @@ void LocalizationWorker::accept(const TagsTransformMsg::ConstSharedPtr& msg)
 
 bool LocalizationWorker::setGlobalAlignmentEnabled(bool enable)
 {
+    if (enable && !this->global_alignment_enabled)
+    {
+        this->transform_sync.restartMeasurements();
+    }
     return (this->global_alignment_enabled = enable);
 }
 
@@ -446,17 +452,18 @@ void LocalizationWorker::fiducial_callback(FiducialResources& buff)
     buff.nan_indices.reset();
     buff.remove_indices.reset();
 
-    double stddev, delta_r;
-    const Vec3d grav_vec =
-        this->imu_sampler.estimateGravity(0.5, &stddev, &delta_r);
-
-    Vec3f up_vec{0, 0, 1};
-    // if (stddev < 1. && delta_r < 0.01)
+    Vec3f up_vec = this->imu_sampler
+                       .estimateUp(
+                           util::toFloatSeconds(buff.raw_scan->header.stamp),
+                           this->gravity_window_s)
+                       .template cast<float>();
+    if (up_vec.isZero())
     {
-        up_vec = grav_vec.template cast<float>();
+        up_vec = Vec3f::UnitZ();
     }
     Iso3f base_to_lidar_tf = buff.lidar_to_base.tf.inverse();
-    up_vec = (base_to_lidar_tf * up_vec);
+    // direction vector -- apply rotation only
+    up_vec = (base_to_lidar_tf.linear() * up_vec);
     Vec3f base_pt = base_to_lidar_tf.translation();
 
     util::geom::PoseTf3f fiducial_pose;
@@ -473,7 +480,27 @@ void LocalizationWorker::fiducial_callback(FiducialResources& buff)
         hint_msg.variance);
     PROFILING_NOTIFY2(lfd_calculate, lfd_export);
 
+    // Far more than people misplace them: either these aren't the reflectors, or
+    // the IMU is wrong about gravity
+    const double boards_lean = this->fiducial_detector.getPlanesLean();
+    const bool is_plausible = (boards_lean <= this->max_boards_lean);
     if (result)
+    {
+        this->pub_map.publish<std_msgs::msg::Float64>(
+            "metrics/fiducial/boards_lean",
+            boards_lean);
+        if (!is_plausible)
+        {
+            RCLCPP_WARN_THROTTLE(
+                this->node.get_logger(),
+                *this->node.get_clock(),
+                2000,
+                "[FIDUCIAL DETECTION]: Ignored reflectors that lean by %.1f degrees.",
+                boards_lean * (180. / std::numbers::pi));
+        }
+    }
+
+    if (result && is_plausible)
     {
         util::geom::Pose3d fiducial_to_base, base_to_fiducial;
         fiducial_to_base

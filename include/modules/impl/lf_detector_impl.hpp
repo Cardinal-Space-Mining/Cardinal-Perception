@@ -41,6 +41,9 @@
 
 #include "../lf_detector.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 #include <pcl/common/intersections.h>
 #include <pcl/filters/filter.h>
 #include <pcl/sample_consensus/model_types.h>
@@ -97,6 +100,12 @@ template<typename P>
 bool LidarFiducialDetector<P>::preferUseGroundSamples() const
 {
     return (this->param.detector_config & LFD_PREFER_USE_GROUND_SAMPLE) > 0;
+}
+
+template<typename P>
+bool LidarFiducialDetector<P>::levelWithUpVector() const
+{
+    return (this->param.detector_config & LFD_LEVEL_WITH_UP_VECTOR) > 0;
 }
 
 template<typename P>
@@ -358,40 +367,21 @@ typename LidarFiducialDetector<P>::DetectionStatus
                 "LFD: swapped first two planes due to detected inversion");
         }
 
-        Mat3f rotation, hhr;
-        for (size_t i = 0; i < 3; i++)
-        {
-            rotation.block<1, 3>(i, 0) = this->seg_planes[i].head<3>();
-        }
+        const Vec3f planes_up = this->seg_planes[0]
+                                    .head<3>()
+                                    .cross(this->seg_planes[1].head<3>())
+                                    .normalized();
+        const Vec3f up = up_vec ? up_vec->normalized() : planes_up;
+        this->planes_lean = std::acos(std::clamp(planes_up.dot(up), -1.f, 1.f));
 
-        auto hh = rotation.householderQr();
-        rotation = hh.householderQ();
-        hhr = hh.matrixQR().triangularView<Eigen::Upper>();
-        for (size_t i = 0; i < 3; i++)
+        if (up_vec && this->levelWithUpVector())
         {
-            if (hhr(i, i) < 0.f)
-            {
-                rotation.block<3, 1>(0, i) *= -1.f;
-            }
+            this->estimateLevelPose(pose, up);
         }
-
-#if LFD_USE_ORTHO_PLANE_INTERSECTION > 0
-        for (size_t i = 0; i < 3; i++)
+        else
         {
-            this->seg_planes[i].head<3>() = rotation.block<1, 3>(i, 0);
-            this->seg_planes[i][3] =
-                this->seg_planes[i].head<3>().dot(this->plane_centers[i]);
-            //      ^ ax + by + cz = d --> (a, b, c)*(x, y, z) = d
+            this->estimatePlanesPose(pose);
         }
-#endif
-
-        pose.quat = Quatf{rotation}.inverse();
-        pcl::threePlanesIntersection(
-            this->seg_planes[0],
-            this->seg_planes[1],
-            this->seg_planes[2],
-            pose.vec);
-        pose.vec *= -1.f;
 
         DEBUG_COUT("LFD: completed successfully");
     }
@@ -401,6 +391,78 @@ typename LidarFiducialDetector<P>::DetectionStatus
     }
 
     return status;
+}
+
+
+
+template<typename P>
+void LidarFiducialDetector<P>::estimatePlanesPose(util::geom::Pose3f& pose)
+{
+    Mat3f rotation, hhr;
+    for (size_t i = 0; i < 3; i++)
+    {
+        rotation.block<1, 3>(i, 0) = this->seg_planes[i].head<3>();
+    }
+
+    auto hh = rotation.householderQr();
+    rotation = hh.householderQ();
+    hhr = hh.matrixQR().triangularView<Eigen::Upper>();
+    for (size_t i = 0; i < 3; i++)
+    {
+        if (hhr(i, i) < 0.f)
+        {
+            rotation.block<3, 1>(0, i) *= -1.f;
+        }
+    }
+
+#if LFD_USE_ORTHO_PLANE_INTERSECTION > 0
+    for (size_t i = 0; i < 3; i++)
+    {
+        this->seg_planes[i].head<3>() = rotation.block<1, 3>(i, 0);
+        this->seg_planes[i][3] =
+            this->seg_planes[i].head<3>().dot(this->plane_centers[i]);
+        //      ^ ax + by + cz = d --> (a, b, c)*(x, y, z) = d
+    }
+#endif
+
+    pose.quat = Quatf{rotation}.inverse();
+    pcl::threePlanesIntersection(
+        this->seg_planes[0],
+        this->seg_planes[1],
+        this->seg_planes[2],
+        pose.vec);
+    pose.vec *= -1.f;
+}
+
+template<typename P>
+void LidarFiducialDetector<P>::estimateLevelPose(
+    util::geom::Pose3f& pose,
+    const Vec3f& up) const
+{
+    const auto levelled = [&up](const Vec3f& normal) -> Vec3f
+    { return (normal - up * up.dot(normal)).normalized(); };
+
+    // x cross y is up, so the second plane's normal turned back by a quarter
+    // is a second measurement of x
+    const Vec3f from_first = levelled(this->seg_planes[0].head<3>());
+    const Vec3f from_second = levelled(this->seg_planes[1].head<3>()).cross(up);
+
+    Mat3f axes;
+    axes.col(0) = (from_first + from_second).normalized();
+    axes.col(1) = up.cross(axes.col(0));
+    axes.col(2) = up;
+    pose.quat = Quatf{axes};
+
+    // where both planes, as they stand, meet at ground level
+    Mat3f normals;
+    normals.row(0) = this->seg_planes[0].head<3>();
+    normals.row(1) = this->seg_planes[1].head<3>();
+    normals.row(2) = up;
+    pose.vec = normals.partialPivLu().solve(
+        Vec3f{
+            -this->seg_planes[0][3],
+            -this->seg_planes[1][3],
+            up.dot(this->plane_centers[2])});
 }
 
 

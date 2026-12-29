@@ -82,7 +82,9 @@ enum
     // mask for previous 3 values, which are all mutually exclusive
     LFD_SEG_OPTIONS_MASK = 3,
     // immediately use ground sample to build 3rd plane (if available) rather than using it as a last-resort
-    LFD_PREFER_USE_GROUND_SAMPLE = 4
+    LFD_PREFER_USE_GROUND_SAMPLE = 4,
+    // the pose stands upright by the provided up-vector instead of following the reflective planes, which people place by hand
+    LFD_LEVEL_WITH_UP_VECTOR = 8
 };
 
 /** Containerized detection of fiducials comprised of orthogonal 
@@ -167,7 +169,10 @@ public:
      *      to seed other plane detections using non-reflective points.
      * 
      * > LFD_PREFER_USE_GROUND_SAMPLE - If set, ground samples are immediately used
-     *      rather than acting as a last-resort solution. */
+     *      rather than acting as a last-resort solution.
+     * > LFD_LEVEL_WITH_UP_VECTOR - If set and an up vector is provided, it is the
+     *      pose's z axis. The two reflective planes only give the heading (both
+     *      count the same) and the position, where they meet at ground level. */
     void configDetector(uint32_t config);
 
     /* NOTE: For all linear (distance) parameters, use the same units that
@@ -224,6 +229,9 @@ public:
     {
         return this->plane_centers;
     }
+    /* The angle between the provided up vector and the line in which the two
+     * reflective planes of the last successful detection meet (radians). */
+    inline float getPlanesLean() const { return this->planes_lean; }
     inline const Vec4f& getRedetectBounds() const
     {
         return this->redetect_bounds;
@@ -232,6 +240,12 @@ public:
 protected:
     uint32_t estimatorConfig() const;
     bool preferUseGroundSamples() const;
+    bool levelWithUpVector() const;
+
+    /* Pose from the segmented planes alone */
+    void estimatePlanesPose(util::geom::Pose3f& pose);
+    /* Upright pose, see LFD_LEVEL_WITH_UP_VECTOR */
+    void estimateLevelPose(util::geom::Pose3f& pose, const Vec3f& up) const;
 
     size_t segmentPlanes(
         size_t iter,
@@ -257,6 +271,7 @@ protected:
     std::array<Vec4f, 3> seg_planes;
     std::array<Vec3f, 3> plane_centers;
     Vec4f redetect_bounds;
+    float planes_lean{0.f};
 
     std::mutex mtx;
 

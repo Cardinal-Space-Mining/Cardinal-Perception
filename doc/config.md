@@ -22,6 +22,11 @@ _Config block:_ `perception`
 * `imu_topic` (String) : **Topic for the IMU data**
    - Default: `"/lance/imu"` (Specific to LANCE-1)
 
+* `imu` : **IMU correction**
+   * `accel_offset` (Float Array) : **What the accelerometer reads on top of the true acceleration, in the IMU's own frame (m/s²).** It tilts everything that is leveled by gravity: 0.17 m/s² are 1°. Only the part across gravity matters, and can be measured. Calibrate it once per sensor, by letting the robot stand still at several headings: what stays the same in the sensor's frame is the offset, what turns with the robot is the slope of the ground.
+     - Default: `[0.0, 0.0, 0.0]`
+     - LANCE-2's multiScan136: `[0.681, -0.245, -0.248]` (4.5°), the same within 0.1 m/s² in five recordings of May 2026
+
 * `use_tag_detections` (Integer) : **Tag detection usage behavior**
    | Option | Description |
    |-|-|
@@ -62,6 +67,14 @@ _Config block:_ `perception`
        - Default: `0.04`
      * `max_angular_deviation` (Float) : **Maximum angular deviation threshold**
        - Default: `0.04`
+
+* `map_alignment` : **How the map to odom transform follows from the measurements that the trajectory filter accepts.** It is their mean, and isn't published before enough of them agree. Switching global alignment on starts a new mean; until that has settled, the previous transform stays.
+   * `min_measurements` (Integer) : **How many measurements have to agree, 1 to 100**
+     - Default: `10`
+   * `max_linear_deviation` (Float) : **How far from the middle one a measurement may be to agree (m)**
+     - Default: `0.05`
+   * `max_angular_deviation` (Float) : **How far from the middle one a measurement may be turned to agree (rad)**
+     - Default: `0.05`
 
 * `dlo` : **Odometry configuration - for advanced settings reference DLO**
    * `use_timestamps_as_init` (Boolean) : **Use timestamps for initial alignment**
@@ -199,6 +212,12 @@ _Config block:_ `perception`
      - Default: `100`
    * `minimum_segmented_points` (Integer) : **Minimum number of segmented points for fiducial detection**
      - Default: `15`
+   * `level_with_gravity` (Boolean) : **Take the map's roll and pitch from the IMU, and only heading and position from the reflectors.** People place those by hand, so they lean. Needs a calibrated `imu.accel_offset`. If `false`, the map is as tilted as the reflectors.
+     - Default: `true`
+   * `gravity_window_s` (Float) : **How many seconds of acceleration are averaged for that.** The robot may move and turn meanwhile; quiet moments count more.
+     - Default: `5.0`
+   * `max_boards_lean` (Float) : **Detections whose reflectors lean by more than this are ignored, with a warning (rad).** The lean of each detection is published on `metrics/fiducial/boards_lean`.
+     - Default: `0.26`
 
 * `traversibility` : **Traversibility analysis configuration**
    * `chunk_horizontal_range` (Float) : **Horizontal range for traversibility analysis**
