@@ -71,7 +71,7 @@ LidarFiducialDetector<P>::LidarFiducialDetector()
     // this->seg.setDistanceThreshold(this->param.plane_seg_thickness);
     // this->seg.setEpsAngle(this->param.plane_eps_angle);
 
-    for (size_t i = 0; i < this->seg_clouds.size(); i++)
+    for (size_t i = 0; i < this->seg_cloud_ptrs.size(); i++)
     {
         this->seg_cloud_ptrs[i] = util::wrapUnmanaged(this->seg_clouds[i]);
     }
