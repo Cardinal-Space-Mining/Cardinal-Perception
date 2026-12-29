@@ -44,6 +44,9 @@
 #include <array>
 #include <mutex>
 #include <string>
+#include <cstdint>
+#include <cstring>
+#include <optional>
 #include <algorithm>
 #include <vector>
 #include <utility>
@@ -62,6 +65,7 @@
 #include <pcl_conversions/pcl_conversions.h>
 
 #include <std_msgs/msg/header.hpp>
+#include <sensor_msgs/msg/point_field.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 
 #include <csm_utils/geometry.hpp>
@@ -105,6 +109,7 @@ public:
     using RayBuff = std::vector<RayT>;
 
     using HeaderMsg = std_msgs::msg::Header;
+    using PointFieldMsg = sensor_msgs::msg::PointField;
     using PointCloudMsg = sensor_msgs::msg::PointCloud2;
 
     using Box3f = Eigen::AlignedBox3f;
@@ -126,11 +131,23 @@ public:
     static constexpr double MAX_SWEEP_DURATION_S = 0.25;
 
 public:
+    /* Leaves out what the lidar sees of dust in the air: returns that are close
+     * and brighter than the ground ever is. Reflectors stay. */
+    struct DustFilter
+    {
+        bool enabled{false};
+        float max_range{0.f};      // from the lidar
+        float min_intensity{0.f};  // as in the scan's intensity field
+    };
+
+public:
     ScanPreprocessor() = default;
     ~ScanPreprocessor() = default;
 
 public:
     void addExclusionZone(std::string_view frame_id, const Box3f& bounds);
+    /* Takes effect with the next scan. */
+    void setDustFilter(const DustFilter& filter);
     template<
         int Config_Value =
             (PREPROC_EXCLUDE_ZONES | PREPROC_PERFORM_DESKEW |
@@ -146,6 +163,13 @@ public:
 public:
     const PointCloudT& getInputPoints() const;
     const PointCloudT& getOutputPoints() const;
+    /* What the dust filter left out of the last scan, in the lidar's frame. */
+    const PointCloudT& getDustPoints() const;
+    /* Whether the dust filter works on a scan: it needs a field `intensity`. */
+    static inline bool canSeeDust(const PointCloudMsg& scan)
+    {
+        return findFloatField(scan, "intensity").has_value();
+    }
     const RayBuff& getNullRays() const;
     const pcl::Indices& getNullIndices() const;
     const pcl::Indices& getExclIndices() const;
@@ -182,9 +206,33 @@ protected:
         const Vec3f& velocity);
 
 protected:
+    /* Reads one float of each point in a scan. */
+    struct FloatField
+    {
+        const PointCloudMsg& scan;
+        size_t offset;
+
+        inline float at(size_t i) const
+        {
+            const size_t start = (i / this->scan.width) * this->scan.row_step +
+                                 (i % this->scan.width) * this->scan.point_step;
+            float value;
+            std::memcpy(
+                &value,
+                this->scan.data.data() + start + this->offset,
+                sizeof(value));
+            return value;
+        }
+    };
+
+    static std::optional<FloatField> findFloatField(
+        const PointCloudMsg& scan,
+        std::string_view name);
+
     inline void clearAll()
     {
         this->point_buff.clear();
+        this->dust_buff.clear();
         this->tf_point_buff.clear();
         this->null_ray_buff.clear();
         this->null_indices.clear();
@@ -204,6 +252,7 @@ protected:
 
 protected:
     UoStrMultiMap<Box3f> excl_zones;
+    DustFilter dust_filter;
 
     std::vector<TfZoneList> computed_tf_zones;
     Iso3f target_tf{Iso3f::Identity()};
@@ -212,6 +261,8 @@ protected:
     PointCloudT point_buff;
     // transformed and deskewed points (DENSE RANGE --> ~remove_indices)
     PointCloudT tf_point_buff;
+    // what the dust filter left out
+    PointCloudT dust_buff;
     // internal buffer of azimuth/elevation (FULL RANGE)
     SDirCloudT sdir_buff;
     // internal buffer of timestamp (FULL RANGE)
@@ -241,6 +292,13 @@ void ScanPreprocessor<P, S, R, T>::addExclusionZone(
 {
     std::lock_guard lock{this->mtx};
     this->excl_zones.emplace(frame_id, bounds);
+}
+
+template<typename P, typename S, typename R, typename T>
+void ScanPreprocessor<P, S, R, T>::setDustFilter(const DustFilter& filter)
+{
+    std::lock_guard lock{this->mtx};
+    this->dust_filter = filter;
 }
 
 template<typename P, typename S, typename R, typename T>
@@ -374,12 +432,29 @@ int ScanPreprocessor<P, S, R, T>::computeTfZones(
 }
 
 template<typename P, typename S, typename R, typename T>
+std::optional<typename ScanPreprocessor<P, S, R, T>::FloatField>
+    ScanPreprocessor<P, S, R, T>::findFloatField(
+        const PointCloudMsg& scan,
+        std::string_view name)
+{
+    for (const PointFieldMsg& field : scan.fields)
+    {
+        if (field.name == name && field.datatype == PointFieldMsg::FLOAT32)
+        {
+            return FloatField{scan, field.offset};
+        }
+    }
+    return std::nullopt;
+}
+
+template<typename P, typename S, typename R, typename T>
 template<int Config_Value>
 int ScanPreprocessor<P, S, R, T>::filterPoints(const PointCloudMsg& scan)
 {
     // convert, resize tf output
     this->point_buff.clear();
     this->tf_point_buff.clear();
+    this->dust_buff.clear();
     pcl::fromROSMsg(scan, this->point_buff);
 
     if (this->point_buff.empty())
@@ -391,6 +466,12 @@ int ScanPreprocessor<P, S, R, T>::filterPoints(const PointCloudMsg& scan)
     this->null_indices.clear();
     this->excl_indices.clear();
     this->remove_indices.clear();
+
+    const auto intensity = findFloatField(scan, "intensity");
+    const auto reflective = findFloatField(scan, "reflective");
+    const bool remove_dust = this->dust_filter.enabled && intensity;
+    const float max_dust_range_squared =
+        this->dust_filter.max_range * this->dust_filter.max_range;
 
     // loop through all points
     for (size_t i = 0; i < this->point_buff.size(); i++)
@@ -412,6 +493,7 @@ int ScanPreprocessor<P, S, R, T>::filterPoints(const PointCloudMsg& scan)
         }
 
         // bool out_was_nan = false;
+        bool is_excluded = false;
         // loop through each zone tf
         for (const auto& zones_tf : this->computed_tf_zones)
         {
@@ -426,7 +508,6 @@ int ScanPreprocessor<P, S, R, T>::filterPoints(const PointCloudMsg& scan)
             //     continue;
             // }
 
-            bool br = false;
             // check all bounding zones in this frame
             for (const auto& zone : zones_tf.second)
             {
@@ -436,15 +517,25 @@ int ScanPreprocessor<P, S, R, T>::filterPoints(const PointCloudMsg& scan)
                     out_pt_v3m.setZero();
                     this->excl_indices.push_back(i);
                     this->remove_indices.push_back(i);
-                    br = true;
+                    is_excluded = true;
                     break;
                 }
             }
             // don't test other transforms
-            if (br)
+            if (is_excluded)
             {
                 break;
             }
+        }
+
+        if (remove_dust && !is_excluded &&
+            in_pt.getVector3fMap().squaredNorm() < max_dust_range_squared &&
+            intensity->at(i) > this->dust_filter.min_intensity &&
+            !(reflective && reflective->at(i) > 0.f))
+        {
+            out_pt_v3m.setZero();
+            this->dust_buff.push_back(in_pt);
+            this->remove_indices.push_back(i);
         }
 
         // if (out_was_nan)
@@ -601,6 +692,12 @@ const typename ScanPreprocessor<P, S, R, T>::PointCloudT&
     ScanPreprocessor<P, S, R, T>::getOutputPoints() const
 {
     return this->tf_point_buff;
+}
+template<typename P, typename S, typename R, typename T>
+const typename ScanPreprocessor<P, S, R, T>::PointCloudT&
+    ScanPreprocessor<P, S, R, T>::getDustPoints() const
+{
+    return this->dust_buff;
 }
 template<typename P, typename S, typename R, typename T>
 const typename ScanPreprocessor<P, S, R, T>::RayBuff&

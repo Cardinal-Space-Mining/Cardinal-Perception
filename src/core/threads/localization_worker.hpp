@@ -101,6 +101,8 @@ public:
     void accept(const TagsTransformMsg::ConstSharedPtr& msg);
 #endif
     bool setGlobalAlignmentEnabled(bool enable);
+    /* See ScanPreprocessor::DustFilter. May be called while scans come in. */
+    void setDustFilter(bool enabled, float max_range, float min_intensity);
 
     void connectOutput(
         util::ResourcePipeline<MappingResources>& mapping_resources);
@@ -122,6 +124,7 @@ protected:
 protected:
     void odom_thread_worker();
     void scan_callback(const PointCloudMsg::ConstSharedPtr& scan);
+    void handleDust(const PointCloudMsg& scan);
 #if LFD_ENABLED
     void fiducial_thread_worker();
     void fiducial_callback(FiducialResources& buff);
@@ -140,6 +143,7 @@ protected:
 
     std::atomic<bool> threads_running{false};
     std::atomic<bool> global_alignment_enabled{false};
+    std::atomic<bool> dust_filter_enabled{false};
 
     ScanPreprocessor<
         OdomPointType,

@@ -217,6 +217,38 @@ void LocalizationWorker::odom_thread_worker()
         "[CORE]: Odometry thread exited cleanly.");
 }
 
+void LocalizationWorker::setDustFilter(
+    bool enabled,
+    float max_range,
+    float min_intensity)
+{
+    this->scan_preproc.setDustFilter({enabled, max_range, min_intensity});
+    this->dust_filter_enabled = enabled;
+}
+
+/* Publishes what the dust filter left out, or says that it can't work. */
+void LocalizationWorker::handleDust(const PointCloudMsg& scan)
+{
+    if (!this->scan_preproc.canSeeDust(scan))
+    {
+        RCLCPP_WARN_ONCE(
+            this->node.get_logger(),
+            "[CORE]: The dust filter is on, but the scans have no field "
+            "'intensity'. No dust gets removed.");
+        return;
+    }
+
+    // also advertises the topic, so that there is something to subscribe to
+    const auto publisher = this->pub_map.getPub<PointCloudMsg>("dust_points");
+    if (publisher && publisher->get_subscription_count() > 0)
+    {
+        PointCloudMsg message;
+        pcl::toROSMsg(this->scan_preproc.getDustPoints(), message);
+        message.header = scan.header;
+        publisher->publish(message);
+    }
+}
+
 void LocalizationWorker::scan_callback(
     const PointCloudMsg::ConstSharedPtr& scan)
 {
@@ -240,6 +272,11 @@ void LocalizationWorker::scan_callback(
         this->tf_buffer,
         this->imu_sampler,
         this->lidar_odom.velocity());
+
+    if (this->dust_filter_enabled)
+    {
+        this->handleDust(*scan);
+    }
 
     this->scan_preproc.swapOutputPoints(lo_cloud);
     lidar_to_base_tf.pose
