@@ -47,6 +47,8 @@
 #include <csm_utils/geometry.hpp>
 #include <csm_utils/ros_utils.hpp>
 
+#include <util/ghost_points.hpp>
+
 
 using namespace util::geom::cvt::ops;
 
@@ -807,7 +809,7 @@ void PerceptionNode::initPubSubs(PerceptionConfig& config)
         config.scan_topic,
         PERCEPTION_PUBSUB_QOS,
         [this](const PointCloudMsg::ConstSharedPtr& msg)
-        { this->localization_worker.accept(msg); });
+        { this->localization_worker.accept(util::withoutGhosts(msg)); });
 #if TAG_DETECTION_ENABLED
     this->detections_sub = this->create_subscription<TagsTransformMsg>(
         PERCEPTION_TOPIC("tags_detections"),

@@ -16,7 +16,7 @@ _Config block:_ `perception`
 * `base_frame_id` (String) : **The robot frame id**
    - Default: `"base_link"`
 
-* `scan_topic` (String) : **Topic for the lidar scan data**
+* `scan_topic` (String) : **Topic for the lidar scan data. Points that the driver marked as ghosts (field `ghost` over 0) are left out**
    - Default: `"/lance/lidar_scan"` (Specific to LANCE-1)
 
 * `imu_topic` (String) : **Topic for the IMU data**
