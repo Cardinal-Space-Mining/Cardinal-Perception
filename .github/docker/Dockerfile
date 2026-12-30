@@ -1,5 +1,5 @@
 # Base image with minimal ROS 2
-ARG ROS_DISTRO=humble
+ARG ROS_DISTRO=lyrical
 FROM ros:${ROS_DISTRO}-perception
 
 # Install essential build tools + rosdep
