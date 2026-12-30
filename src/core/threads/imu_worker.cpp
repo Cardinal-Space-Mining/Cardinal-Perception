@@ -72,12 +72,9 @@ ImuWorker::ImuWorker(RclNode& node, const Tf2Buffer& tf_buffer) :
 {
 }
 
-void ImuWorker::configure(
-    const std::string& base_frame,
-    const Eigen::Vector3d& accel_offset)
+void ImuWorker::configure(const std::string& base_frame)
 {
     this->base_frame = base_frame;
-    this->accel_offset = accel_offset;
 }
 
 void ImuWorker::accept(const ImuMsg& msg)
@@ -92,11 +89,8 @@ void ImuWorker::accept(const ImuMsg& msg)
             msg.header.frame_id,
             util::toTf2TimePoint(msg.header.stamp));
 
-        ImuMsg corrected_imu = msg, tf_imu;
-        corrected_imu.linear_acceleration.x -= this->accel_offset.x();
-        corrected_imu.linear_acceleration.y -= this->accel_offset.y();
-        corrected_imu.linear_acceleration.z -= this->accel_offset.z();
-        tf2::doTransform(corrected_imu, tf_imu, tf);
+        ImuMsg tf_imu;
+        tf2::doTransform(msg, tf_imu, tf);
 
         this->imu_sampler.addSample(tf_imu);
     }

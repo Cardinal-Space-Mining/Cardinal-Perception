@@ -104,7 +104,6 @@ public:
     std::string base_frame;
     std::string scan_topic;
     std::string imu_topic;
-    std::vector<double> imu_accel_offset;
     float metrics_pub_freq;
 
     // exclusion zones
@@ -232,9 +231,6 @@ std::ostream& operator<<(std::ostream& os, const PerceptionConfig& config)
           " +- CORE\n"
        << align("Scan Topic") << config.scan_topic << "\n"
        << align("IMU Topic") << config.imu_topic << "\n"
-       << align("IMU Accel Offset") << "[" << config.imu_accel_offset[0] << ", "
-       << config.imu_accel_offset[1] << ", " << config.imu_accel_offset[2]
-       << "] (m/s^2)\n"
        << align("Map Frame ID") << config.map_frame << "\n"
        << align("Odom Frame ID") << config.odom_frame << "\n"
        << align("Robot Frame ID") << config.base_frame << "\n"
@@ -836,21 +832,7 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         config.pplan_max_neighbors);
     // #endif
 
-    util::declare_param(
-        this,
-        "imu.accel_offset",
-        config.imu_accel_offset,
-        {0., 0., 0.});
-    if (config.imu_accel_offset.size() != 3)
-    {
-        RCLCPP_ERROR(
-            this->get_logger(),
-            "[CORE]: imu.accel_offset needs 3 values - using none.");
-        config.imu_accel_offset.assign(3, 0.);
-    }
-    this->imu_worker.configure(
-        config.base_frame,
-        Eigen::Vector3d{config.imu_accel_offset.data()});
+    this->imu_worker.configure(config.base_frame);
     this->localization_worker.configure(
         config.map_frame,
         config.odom_frame,

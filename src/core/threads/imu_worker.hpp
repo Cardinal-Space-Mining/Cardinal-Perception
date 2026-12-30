@@ -75,11 +75,7 @@ public:
     ~ImuWorker() = default;
 
 public:
-    /* @param accel_offset what the accelerometer reads on top of the true
-     *      acceleration, in the IMU's own frame (m/s^2) */
-    void configure(
-        const std::string& base_frame,
-        const Eigen::Vector3d& accel_offset);
+    void configure(const std::string& base_frame);
 
     void accept(const ImuMsg& msg);
     inline ImuIntegrator<>& getSampler() { return this->imu_sampler; }
@@ -96,7 +92,6 @@ protected:
     ImuIntegrator<> imu_sampler;
 
     std::string base_frame;
-    Eigen::Vector3d accel_offset{Eigen::Vector3d::Zero()};
 };
 
 };  // namespace perception

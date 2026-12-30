@@ -28,10 +28,6 @@
             "base_frame_id": "${ ROBOT_FRAME_ID }",
             "scan_topic": "${ LIDAR_SCAN_TOPIC }",
             "imu_topic": "${ LIDAR_IMU_TOPIC }",
-            "imu":
-            {
-                "accel_offset": [ 0.681, -0.245, -0.248 ]
-            },
             "tag_usage_mode": 0,
             "metrics_pub_freq": 10.0,
             "exclusion_zones" :
@@ -212,7 +208,6 @@
         "lance1":
         {
             "pragma:derived": "lance2",
-            "imu.accel_offset": [ 0.0, 0.0, 0.0 ],
             "exclusion_zones":
             [
                 {
@@ -225,8 +220,7 @@
         "sim":
         {
             "pragma:derived": "lance2",
-            "use_sim_time": true,
-            "imu.accel_offset": [ 0.0, 0.0, 0.0 ]
+            "use_sim_time": true
         },
         "debug":
         {

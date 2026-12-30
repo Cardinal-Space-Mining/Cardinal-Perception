@@ -22,11 +22,6 @@ _Config block:_ `perception`
 * `imu_topic` (String) : **Topic for the IMU data**
    - Default: `"/lance/imu"` (Specific to LANCE-1)
 
-* `imu` : **IMU correction**
-   * `accel_offset` (Float Array) : **What the accelerometer reads on top of the true acceleration, in the IMU's own frame (m/s²).** It tilts everything that is leveled by gravity: 0.17 m/s² are 1°. Only the part across gravity matters, and can be measured. Calibrate it once per sensor, by letting the robot stand still at several headings: what stays the same in the sensor's frame is the offset, what turns with the robot is the slope of the ground.
-     - Default: `[0.0, 0.0, 0.0]`
-     - LANCE-2's multiScan136: `[0.681, -0.245, -0.248]` (4.5°), the same within 0.1 m/s² in five recordings of May 2026
-
 * `use_tag_detections` (Integer) : **Tag detection usage behavior**
    | Option | Description |
    |-|-|
@@ -212,7 +207,7 @@ _Config block:_ `perception`
      - Default: `100`
    * `minimum_segmented_points` (Integer) : **Minimum number of segmented points for fiducial detection**
      - Default: `15`
-   * `level_with_gravity` (Boolean) : **Take the map's roll and pitch from the IMU, and only heading and position from the reflectors.** People place those by hand, so they lean. Needs a calibrated `imu.accel_offset`. If `false`, the map is as tilted as the reflectors.
+   * `level_with_gravity` (Boolean) : **Take the map's roll and pitch from the IMU, and only heading and position from the reflectors.** People place those by hand, so they lean. Needs an accelerometer without an offset, 0.17 m/s² tilt the map by 1°: the driver has to take it out (multiscan_driver's `imu.accelerometer.correct`). If `false`, the map is as tilted as the reflectors.
      - Default: `true`
    * `gravity_window_s` (Float) : **How many seconds of acceleration are averaged for that.** The robot may move and turn meanwhile; quiet moments count more.
      - Default: `5.0`
