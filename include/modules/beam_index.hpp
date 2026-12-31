@@ -289,6 +289,14 @@ inline void BeamIndex::insertBeam(uint32_t beam, float search_radius)
         last_col = this->num_cols - 1;
     }
 
+    // no more than needed would mean to move them all again for every beam
+    const size_t num_entries =
+        this->entries.size() + static_cast<size_t>(last_row - first_row + 1) *
+                                   (last_col - first_col + 1);
+    if (num_entries > this->entries.capacity())
+    {
+        this->entries.reserve(2 * num_entries);
+    }
     for (int row = first_row; row <= last_row; row++)
     {
         for (int i = first_col; i <= last_col; i++)

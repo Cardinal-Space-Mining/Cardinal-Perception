@@ -39,6 +39,12 @@
 
 #pragma once
 
+#include <bit>
+#include <cmath>
+#include <functional>
+
+#include <Eigen/Eigenvalues>
+
 #include "../voxel_map.hpp"
 
 
@@ -46,6 +52,30 @@ namespace csm
 {
 namespace perception
 {
+
+namespace voxel_map
+{
+
+// points this close become one, as a share of the resolution
+inline constexpr float MERGE_DISTANCE = 0.7f;
+// later points count for at least one part in this many
+inline constexpr float MAX_POINT_WEIGHT = 20.f;
+
+// voxels in each direction that a surface is made from
+inline constexpr int SURFACE_REACH = 2;
+inline constexpr int MIN_SURFACE_POINTS = 5;
+// up to this curvature it is flat
+inline constexpr float MAX_FLAT_CURVATURE = 0.04f;
+// the points of a single ring are on a line: the least there is of their
+// variance in one direction of the plane, as a share of that in the other
+inline constexpr float MIN_WIDTH_RATIO = 0.05f;
+
+// with at least one in so many voxels in a box, going through all of them is
+// faster: they are next to each other in memory, those of a block are not
+inline constexpr size_t MIN_SPARSENESS = 12;
+
+};  // namespace voxel_map
+
 
 // --- Content -----------------------------------------------------------------
 
@@ -55,6 +85,7 @@ void VoxelMap<P>::clear()
     this->voxels.clear();
     this->removed_indices.clear();
     this->blocks.clear();
+    this->regions.clear();
 }
 
 template<typename P>
@@ -65,7 +96,7 @@ void VoxelMap<P>::reconfigure(float resolution)
 }
 
 template<typename P>
-void VoxelMap<P>::addPoint(const PointT& point)
+void VoxelMap<P>::addPoint(const PointT& point, const Vec3f& seen_from)
 {
     const Vec3i key = this->keyOf(point.getVector3fMap());
 
@@ -77,12 +108,13 @@ void VoxelMap<P>::addPoint(const PointT& point)
 
     if (index < 0)
     {
-        this->createVoxel(point, key);
+        index = this->createVoxel(point, key);
     }
     else
     {
         mergePoint(this->voxels[index], point);
     }
+    this->voxels[index].seen_from = seen_from;
 }
 
 template<typename P>
@@ -126,30 +158,39 @@ void VoxelMap<P>::compact()
 template<typename P>
 void VoxelMap<P>::crop(const Vec3f& min, const Vec3f& max)
 {
-    const Vec3f block_size = Vec3f::Constant(this->resolution * BLOCK_SIDE);
+    const float block_size = this->resolution * BLOCK_SIDE;
+    const auto is_inside = [&](const Vec3i& key, float size)
+    {
+        const Vec3f corner = key.template cast<float>() * size;
+        return (corner.array() >= min.array()).all() &&
+               (corner.array() + size <= max.array()).all();
+    };
 
     std::vector<int32_t> outside;
-    for (const auto& [key, block] : this->blocks)
+    for (const auto& [region_key, region] : this->regions)
     {
-        const Vec3f block_min = this->minCornerOf(*block);
-        const Vec3f block_max = block_min + block_size;
-        if ((block_min.array() >= min.array()).all() &&
-            (block_max.array() <= max.array()).all())
+        if (is_inside(region_key, block_size * REGION_SIDE))
         {
             continue;
         }
-
-        for (const int32_t index : block->indices)
+        for (const Block* block : region)
         {
-            if (index < 0)
+            if (is_inside(block->key, block_size))
             {
                 continue;
             }
-            const auto position = this->voxels[index].point.getArray3fMap();
-            if ((position < min.array()).any() ||
-                (position > max.array()).any())
+            for (const int32_t index : block->indices)
             {
-                outside.push_back(index);
+                if (index < 0)
+                {
+                    continue;
+                }
+                const auto position = this->voxels[index].point.getArray3fMap();
+                if ((position < min.array()).any() ||
+                    (position > max.array()).any())
+                {
+                    outside.push_back(index);
+                }
             }
         }
     }
@@ -167,7 +208,7 @@ void VoxelMap<P>::crop(const Vec3f& min, const Vec3f& max)
 template<typename P>
 int32_t VoxelMap<P>::findMergeable(const PointT& point, const Vec3i& key) const
 {
-    float nearest_distance = MERGE_DISTANCE * this->resolution;
+    float nearest_distance = voxel_map::MERGE_DISTANCE * this->resolution;
     int32_t nearest_index = -1;
     this->forEachAround(
         key,
@@ -187,15 +228,17 @@ int32_t VoxelMap<P>::findMergeable(const PointT& point, const Vec3i& key) const
 }
 
 template<typename P>
-void VoxelMap<P>::createVoxel(const PointT& point, const Vec3i& key)
+int32_t VoxelMap<P>::createVoxel(const PointT& point, const Vec3i& key)
 {
+    const int32_t index = static_cast<int32_t>(this->voxels.size());
     Voxel& voxel = this->voxels.emplace_back();
     voxel.point = point;
     voxel.key = key;
     voxel.num_points = 1;
 
-    this->setIndex(key, static_cast<int32_t>(this->voxels.size()) - 1);
+    this->setIndex(key, index);
     this->outdateSurfaces(key);
+    return index;
 }
 
 template<typename P>
@@ -209,8 +252,9 @@ void VoxelMap<P>::mergePoint(Voxel& voxel, const PointT& point)
     voxel.num_doubts = 0;
 
     // the mean, until there are enough points: then recent ones count for more
-    const float share =
-        1.f / std::min(static_cast<float>(voxel.num_points), MAX_POINT_WEIGHT);
+    const float share = 1.f / std::min(
+                                  static_cast<float>(voxel.num_points),
+                                  voxel_map::MAX_POINT_WEIGHT);
     PointT& mean = voxel.point;
 
 #define MERGE_FIELD(field) mean.field += share * (point.field - mean.field);
@@ -235,37 +279,67 @@ void VoxelMap<P>::mergePoint(Voxel& voxel, const PointT& point)
 }
 
 
-// --- Normals -----------------------------------------------------------------
+// --- Surfaces ----------------------------------------------------------------
+
+template<typename P>
+bool VoxelMap<P>::Surface::isFlat() const
+{
+    // comparisons with NaN are false
+    return this->curvature < voxel_map::MAX_FLAT_CURVATURE;
+}
 
 template<typename P>
 void VoxelMap<P>::outdateSurfaces(const Vec3i& key)
 {
     this->forEachAround(
         key,
-        NORMAL_REACH,
+        voxel_map::SURFACE_REACH,
         [this](int32_t index)
-        { this->voxels[index].is_surface_outdated = true; });
+        {
+            this->voxels[index].is_surface_outdated = true;
+            this->voxels[index].is_shown_surface_outdated = true;
+        });
 }
 
 template<typename P>
 void VoxelMap<P>::updateSurface(Voxel& voxel) const
 {
-    if (!voxel.is_surface_outdated)
+    if (voxel.is_surface_outdated)
     {
-        return;
+        voxel.is_surface_outdated = false;
+        voxel.surface = this->fitSurface(voxel);
     }
-    voxel.is_surface_outdated = false;
-    voxel.is_flat = false;
-    voxel.normal.setZero();
+}
 
+template<typename P>
+void VoxelMap<P>::updateShownSurface(Voxel& voxel) const
+{
+    if (voxel.is_shown_surface_outdated)
+    {
+        voxel.is_shown_surface_outdated = false;
+        voxel.shown_surface = this->fitSurface(voxel);
+    }
+
+    // the fit gives either side, at random
+    Vec3f& normal = voxel.shown_surface.normal;
+    if (normal.dot(voxel.seen_from - voxel.point.getVector3fMap()) < 0.f)
+    {
+        normal = -normal;
+    }
+}
+
+template<typename P>
+typename VoxelMap<P>::Surface VoxelMap<P>::fitSurface(const Voxel& voxel) const
+{
     // --- Moments of the points around ----------------------------------------
-    const float max_distance = (NORMAL_REACH + 0.5f) * this->resolution;
+    const float max_distance =
+        (voxel_map::SURFACE_REACH + 0.5f) * this->resolution;
     Eigen::Matrix3f sum_of_squares = Eigen::Matrix3f::Zero();
     Vec3f sum = Vec3f::Zero();
     int num_points = 0;
     this->forEachAround(
         voxel.key,
-        NORMAL_REACH,
+        voxel_map::SURFACE_REACH,
         [&](int32_t index)
         {
             const Vec3f offset = this->voxels[index].point.getVector3fMap() -
@@ -277,23 +351,28 @@ void VoxelMap<P>::updateSurface(Voxel& voxel) const
                 num_points++;
             }
         });
-    voxel.num_neighbors = static_cast<uint8_t>(num_points - 1);
-    if (num_points < MIN_NORMAL_POINTS)
+
+    Surface surface;
+    surface.num_neighbors = static_cast<uint8_t>(num_points - 1);
+    if (num_points < voxel_map::MIN_SURFACE_POINTS)
     {
-        return;
+        return surface;
     }
 
     // --- The plane through them ----------------------------------------------
     const Vec3f mean = sum / num_points;
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix3f> solver;
     solver.computeDirect(sum_of_squares / num_points - mean * mean.transpose());
+    // across the plane, and in it the lesser and the greater
     const Vec3f variances = solver.eigenvalues();
 
-    voxel.normal = solver.eigenvectors().col(0);
-    // the points of a single ring lie on a line, which has no normal
-    voxel.is_flat = variances[0] < MAX_ROUGHNESS * MAX_ROUGHNESS &&
-                    variances[1] > MIN_FLATNESS * variances[0] &&
-                    variances[1] > MIN_WIDTH_RATIO * variances[2];
+    surface.normal = solver.eigenvectors().col(0);
+    if (variances[1] > voxel_map::MIN_WIDTH_RATIO * variances[2])
+    {
+        // rounding may put the least a little below zero
+        surface.curvature = std::max(0.f, variances[0]) / variances.sum();
+    }
+    return surface;
 }
 
 
@@ -328,6 +407,12 @@ typename VoxelMap<P>::Vec3i VoxelMap<P>::blockKeyOf(const Vec3i& key)
 }
 
 template<typename P>
+typename VoxelMap<P>::Vec3i VoxelMap<P>::regionKeyOf(const Vec3i& block_key)
+{
+    return blockKeyOf(block_key);
+}
+
+template<typename P>
 int VoxelMap<P>::indexInBlock(const Vec3i& key)
 {
     return (key.x() & 7) << 6 | (key.y() & 7) << 3 | (key.z() & 7);
@@ -355,10 +440,7 @@ void VoxelMap<P>::setIndex(const Vec3i& key, int32_t index)
     Block* block = this->findBlock(block_key);
     if (!block)
     {
-        auto& new_block = this->blocks[block_key];
-        new_block = std::make_unique<Block>();
-        new_block->key = block_key;
-        block = new_block.get();
+        block = this->createBlock(block_key);
     }
 
     const int index_in_block = indexInBlock(key);
@@ -372,8 +454,31 @@ void VoxelMap<P>::setIndex(const Vec3i& key, int32_t index)
 
     if (block->num_voxels <= 0)
     {
-        this->blocks.erase(block_key);
+        this->eraseBlock(block_key);
     }
+}
+
+template<typename P>
+typename VoxelMap<P>::Block* VoxelMap<P>::createBlock(const Vec3i& block_key)
+{
+    auto& block = this->blocks[block_key];
+    block = std::make_unique<Block>();
+    block->key = block_key;
+    this->regions[regionKeyOf(block_key)].push_back(block.get());
+    return block.get();
+}
+
+template<typename P>
+void VoxelMap<P>::eraseBlock(const Vec3i& block_key)
+{
+    const auto found = this->regions.find(regionKeyOf(block_key));
+    Region& region = found->second;
+    std::erase(region, this->findBlock(block_key));
+    if (region.empty())
+    {
+        this->regions.erase(found);
+    }
+    this->blocks.erase(block_key);
 }
 
 template<typename P>
@@ -427,10 +532,109 @@ void VoxelMap<P>::forEachAround(
 }
 
 template<typename P>
-typename VoxelMap<P>::Vec3f VoxelMap<P>::minCornerOf(const Block& block) const
+template<typename Function_T>
+void VoxelMap<P>::forEachBlockInBox(
+    const Vec3f& min,
+    const Vec3f& max,
+    Function_T&& function) const
 {
-    return block.key.template cast<float>() *
-           (this->resolution * static_cast<float>(BLOCK_SIDE));
+    // points can be up to a voxel outside of theirs, by merging. As floats,
+    // since bounds may be infinite.
+    const float block_size = this->resolution * BLOCK_SIDE;
+    const Vec3f margin = Vec3f::Constant(this->resolution);
+    const Vec3f min_block = ((min - margin) / block_size).array().floor();
+    const Vec3f max_block = ((max + margin) / block_size).array().floor();
+    const auto visit = [&](const Region& region)
+    {
+        for (const Block* block : region)
+        {
+            const Vec3f key = block->key.template cast<float>();
+            if ((key.array() >= min_block.array()).all() &&
+                (key.array() <= max_block.array()).all())
+            {
+                function(*block);
+            }
+        }
+    };
+
+    const Vec3f min_region = (min_block / REGION_SIDE).array().floor();
+    const Vec3f max_region = (max_block / REGION_SIDE).array().floor();
+    const float num_in_box =
+        (max_region - min_region + Vec3f::Ones()).cwiseMax(0.f).prod();
+    if (!(num_in_box < static_cast<float>(this->regions.size())))
+    {
+        // looking all of them up would take longer
+        for (const auto& [key, region] : this->regions)
+        {
+            visit(region);
+        }
+        return;
+    }
+
+    const Vec3i from = min_region.cast<int>();
+    const Vec3i to = max_region.cast<int>();
+    Vec3i key;
+    for (key.x() = from.x(); key.x() <= to.x(); key.x()++)
+    {
+        for (key.y() = from.y(); key.y() <= to.y(); key.y()++)
+        {
+            for (key.z() = from.z(); key.z() <= to.z(); key.z()++)
+            {
+                const auto found = this->regions.find(key);
+                if (found != this->regions.end())
+                {
+                    visit(found->second);
+                }
+            }
+        }
+    }
+}
+
+template<typename P>
+template<typename Function_T>
+void VoxelMap<P>::forEachInBox(
+    const Vec3f& min,
+    const Vec3f& max,
+    Function_T&& function) const
+{
+    if (this->voxels.size() <
+        voxel_map::MIN_SPARSENESS * this->countInBox(min, max))
+    {
+        for (size_t index = 0; index < this->voxels.size(); index++)
+        {
+            if (!this->voxels[index].is_removed)
+            {
+                function(static_cast<int32_t>(index));
+            }
+        }
+        return;
+    }
+
+    this->forEachBlockInBox(
+        min,
+        max,
+        [&](const Block& block)
+        {
+            for (int row = 0; row < BLOCK_SIDE * BLOCK_SIDE; row++)
+            {
+                uint32_t used = block.used_rows[row];
+                for (; used; used &= used - 1)
+                {
+                    function(block.indices[row << 3 | std::countr_zero(used)]);
+                }
+            }
+        });
+}
+
+template<typename P>
+size_t VoxelMap<P>::countInBox(const Vec3f& min, const Vec3f& max) const
+{
+    size_t count = 0;
+    this->forEachBlockInBox(
+        min,
+        max,
+        [&](const Block& block) { count += block.num_voxels; });
+    return count;
 }
 
 };  // namespace perception
