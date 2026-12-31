@@ -53,7 +53,7 @@ namespace util
 {
 
 /* The scan without its ghost points: returns from where nothing is. The LiDAR
- * driver decides which they are and marks them in the field `ghost`, but leaves
+ * driver decides which they are and gives them a negative `artifact`, but leaves
  * them in so that recordings are complete. Hands back the scan itself if there
  * is nothing to remove. */
 inline sensor_msgs::msg::PointCloud2::ConstSharedPtr withoutGhosts(
@@ -67,7 +67,7 @@ inline sensor_msgs::msg::PointCloud2::ConstSharedPtr withoutGhosts(
         scan->fields.end(),
         [](const PointFieldMsg& candidate)
         {
-            return candidate.name == "ghost" &&
+            return candidate.name == "artifact" &&
                    candidate.datatype == PointFieldMsg::FLOAT32;
         });
     const size_t num_points = static_cast<size_t>(scan->width) * scan->height;
@@ -83,9 +83,9 @@ inline sensor_msgs::msg::PointCloud2::ConstSharedPtr withoutGhosts(
     };
     const auto isGhost = [&](size_t i)
     {
-        float mark;
-        std::memcpy(&mark, pointAt(i) + field->offset, sizeof(mark));
-        return mark > 0.f;
+        float artifact;
+        std::memcpy(&artifact, pointAt(i) + field->offset, sizeof(artifact));
+        return artifact < 0.f;
     };
 
     size_t first_ghost = 0;
