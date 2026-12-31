@@ -205,6 +205,8 @@ _Config block:_ `perception`
      - Default: `4.0`
    * `voxel_size` (Float) : **Size of the map's voxels, which hold one point each (m)**
      - Default: `0.05`
+   * `map_cloud_rate` (Float) : **How often `map_cloud` is published (Hz), if anything subscribes to it.** It is the whole map and only there to be looked at: with every scan, a large one keeps the mapping thread busier than the mapping does. `0` publishes it with every scan.
+     - Default: `5.0`
 
 * `fiducial_detection` : **Fiducial detection configuration**
    * `max_range` (Float) : **Maximum range for fiducial detection**

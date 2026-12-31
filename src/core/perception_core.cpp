@@ -160,6 +160,7 @@ public:
     float map_crop_vertical_range;
     float map_export_horizontal_range;
     float map_export_vertical_range;
+    double map_cloud_rate;
 
     // traversibility
     float trav_norm_estimation_radius;
@@ -334,7 +335,8 @@ std::ostream& operator<<(std::ostream& os, const PerceptionConfig& config)
        << align("Delete Max Range") << config.kfc_delete_max_range
        << " meters\n"
        << align("Add Max Range") << config.kfc_add_max_range << " meters\n"
-       << align("Voxel Size") << config.kfc_voxel_size << " meters\n";
+       << align("Voxel Size") << config.kfc_voxel_size << " meters\n"
+       << align("Map Cloud Rate") << config.map_cloud_rate << " hz\n";
     // #endif
 
     // #if TRAVERSIBILITY_ENABLED
@@ -731,6 +733,11 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         "mapping.voxel_size",
         config.kfc_voxel_size,
         0.05);
+    util::declare_param(
+        this,
+        "mapping.map_cloud_rate",
+        config.map_cloud_rate,
+        5.);
 
     KFCMap<MappingPointType>::Params map_params;
     map_params.frustum_search_radius =
@@ -918,7 +925,8 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         config.map_crop_horizontal_range,
         config.map_crop_vertical_range,
         config.map_export_horizontal_range,
-        config.map_export_vertical_range);
+        config.map_export_vertical_range,
+        config.map_cloud_rate);
     this->traversibility_worker.configure(config.odom_frame);
     this->path_planning_worker.configure(
         config.odom_frame,

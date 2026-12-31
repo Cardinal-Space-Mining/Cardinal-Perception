@@ -80,13 +80,15 @@ void MappingWorker::configure(
     float map_crop_horizontal_range,
     float map_crop_vertical_range,
     float map_export_horizontal_range,
-    float map_export_vertical_range)
+    float map_export_vertical_range,
+    double map_cloud_rate)
 {
     this->odom_frame = odom_frame;
     this->map_crop_horizontal_range = map_crop_horizontal_range;
     this->map_crop_vertical_range = map_crop_vertical_range;
     this->map_export_horizontal_range = map_export_horizontal_range;
     this->map_export_vertical_range = map_export_vertical_range;
+    this->map_cloud_rate = map_cloud_rate;
 }
 
 util::ResourcePipeline<MappingResources>& MappingWorker::getInput()
@@ -279,8 +281,9 @@ void MappingWorker::publishClouds(
     const std_msgs::msg::Header::_stamp_type& stamp)
 {
 #if PERCEPTION_PUBLISH_FULL_MAP > 0
-    // the whole map is a lot to copy for nobody
-    if (this->hasCloudSubscribers("map_cloud"))
+    // the whole map is a lot to copy for nobody, or for every scan
+    if (this->hasCloudSubscribers("map_cloud") &&
+        this->isMapCloudDue(util::toFloatSeconds(stamp)))
     {
         thread_local pcl::PointCloud<pcl::PointNormal> map_cloud;
         this->sparse_map.extractAll(map_cloud);
@@ -315,6 +318,21 @@ void MappingWorker::publishCloud(
             topic.c_str(),
             e.what());
     }
+}
+
+bool MappingWorker::isMapCloudDue(double stamp)
+{
+    // scans come at intervals of their own, so this one may be nearer to when
+    // it is due than the next. Recordings that start over go back in time.
+    constexpr double HALF_A_SCAN_S = 0.025;
+    const double elapsed = stamp - this->last_map_cloud_stamp;
+    if (this->map_cloud_rate > 0. && elapsed >= 0. &&
+        elapsed < 1. / this->map_cloud_rate - HALF_A_SCAN_S)
+    {
+        return false;
+    }
+    this->last_map_cloud_stamp = stamp;
+    return true;
 }
 
 /* Also advertises the topic, so that there is something to subscribe to. */

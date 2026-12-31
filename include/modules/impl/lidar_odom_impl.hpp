@@ -143,7 +143,7 @@ LidarOdometry<PT>::LidarOdometryParam::LidarOdometryParam(rclcpp::Node& node)
         0.1);
     util::declare_param(
         node,
-        "dlo.voxle_filter.adapative_leaf_size.precision",
+        "dlo.voxel_filter.adaptive_leaf_size.precision",
         this->adaptive_voxel_precision_,
         0.01);
 

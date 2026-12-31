@@ -63,16 +63,14 @@ inline constexpr float MAX_POINT_WEIGHT = 20.f;
 
 // voxels in each direction that a surface is made from
 inline constexpr int SURFACE_REACH = 2;
+// and how far away they are at most, squared: less than the corners
+inline constexpr int MAX_NEIGHBOR_DISTANCE_SQ = 6;
 inline constexpr int MIN_SURFACE_POINTS = 5;
 // up to this curvature it is flat
 inline constexpr float MAX_FLAT_CURVATURE = 0.04f;
 // the points of a single ring are on a line: the least there is of their
 // variance in one direction of the plane, as a share of that in the other
 inline constexpr float MIN_WIDTH_RATIO = 0.05f;
-
-// with at least one in so many voxels in a box, going through all of them is
-// faster: they are next to each other in memory, those of a block are not
-inline constexpr size_t MIN_SPARSENESS = 12;
 
 };  // namespace voxel_map
 
@@ -82,8 +80,7 @@ inline constexpr size_t MIN_SPARSENESS = 12;
 template<typename P>
 void VoxelMap<P>::clear()
 {
-    this->voxels.clear();
-    this->removed_indices.clear();
+    this->num_voxels = 0;
     this->blocks.clear();
     this->regions.clear();
 }
@@ -100,59 +97,38 @@ void VoxelMap<P>::addPoint(const PointT& point, const Vec3f& seen_from)
 {
     const Vec3i key = this->keyOf(point.getVector3fMap());
 
-    int32_t index = this->findVoxel(key);
-    if (index < 0)
+    Voxel* voxel = this->findVoxel(key);
+    if (!voxel)
     {
-        index = this->findMergeable(point, key);
+        voxel = this->findMergeable(point, key);
     }
 
-    if (index < 0)
+    if (voxel)
     {
-        index = this->createVoxel(point, key);
+        mergePoint(*voxel, point);
     }
     else
     {
-        mergePoint(this->voxels[index], point);
+        voxel = this->createVoxel(point, key);
+        // until it is fitted
+        voxel->surface.normal =
+            (seen_from - point.getVector3fMap()).normalized();
     }
-    this->voxels[index].seen_from = seen_from;
+    voxel->seen_from = seen_from;
 }
 
 template<typename P>
-void VoxelMap<P>::remove(int32_t index)
+template<typename Function_T>
+size_t VoxelMap<P>::removeIf(
+    const Vec3f& min,
+    const Vec3f& max,
+    Function_T&& is_gone)
 {
-    Voxel& voxel = this->voxels[index];
-    if (voxel.is_removed)
-    {
-        return;
-    }
-
-    voxel.is_removed = true;
-    this->setIndex(voxel.key, -1);
-    this->outdateSurfaces(voxel.key);
-    this->removed_indices.push_back(index);
-}
-
-template<typename P>
-void VoxelMap<P>::compact()
-{
-    // from the back, so that what is moved into a gap is never a gap itself
-    std::sort(
-        this->removed_indices.begin(),
-        this->removed_indices.end(),
-        std::greater<int32_t>{});
-
-    for (const int32_t index : this->removed_indices)
-    {
-        const int32_t last_index =
-            static_cast<int32_t>(this->voxels.size()) - 1;
-        if (index != last_index)
-        {
-            this->voxels[index] = this->voxels[last_index];
-            this->setIndex(this->voxels[index].key, index);
-        }
-        this->voxels.pop_back();
-    }
-    this->removed_indices.clear();
+    this->forEachBlockInBox(
+        min,
+        max,
+        [&](Block& block) { this->findRemoved(block, is_gone); });
+    return this->eraseRemoved();
 }
 
 template<typename P>
@@ -165,80 +141,79 @@ void VoxelMap<P>::crop(const Vec3f& min, const Vec3f& max)
         return (corner.array() >= min.array()).all() &&
                (corner.array() + size <= max.array()).all();
     };
+    const auto is_outside = [&](const Voxel& voxel)
+    {
+        const auto position = voxel.point.getArray3fMap();
+        return (position < min.array()).any() || (position > max.array()).any();
+    };
 
-    std::vector<int32_t> outside;
     for (const auto& [region_key, region] : this->regions)
     {
         if (is_inside(region_key, block_size * REGION_SIDE))
         {
             continue;
         }
-        for (const Block* block : region)
+        for (Block* block : region)
         {
-            if (is_inside(block->key, block_size))
+            if (!is_inside(block->key, block_size))
             {
-                continue;
-            }
-            for (const int32_t index : block->indices)
-            {
-                if (index < 0)
-                {
-                    continue;
-                }
-                const auto position = this->voxels[index].point.getArray3fMap();
-                if ((position < min.array()).any() ||
-                    (position > max.array()).any())
-                {
-                    outside.push_back(index);
-                }
+                this->findRemoved(*block, is_outside);
             }
         }
     }
-
-    for (const int32_t index : outside)
-    {
-        this->remove(index);
-    }
-    this->compact();
+    this->eraseRemoved();
 }
 
 
 // --- Points ------------------------------------------------------------------
 
 template<typename P>
-int32_t VoxelMap<P>::findMergeable(const PointT& point, const Vec3i& key) const
+typename VoxelMap<P>::Voxel* VoxelMap<P>::findMergeable(
+    const PointT& point,
+    const Vec3i& key) const
 {
     float nearest_distance = voxel_map::MERGE_DISTANCE * this->resolution;
-    int32_t nearest_index = -1;
+    Voxel* nearest = nullptr;
     this->forEachAround(
         key,
         1,
-        [&](int32_t index)
+        [&](Voxel& voxel)
         {
-            const float distance = (this->voxels[index].point.getVector3fMap() -
-                                    point.getVector3fMap())
-                                       .norm();
+            const float distance =
+                (voxel.point.getVector3fMap() - point.getVector3fMap()).norm();
             if (distance < nearest_distance)
             {
                 nearest_distance = distance;
-                nearest_index = index;
+                nearest = &voxel;
             }
         });
-    return nearest_index;
+    return nearest;
 }
 
 template<typename P>
-int32_t VoxelMap<P>::createVoxel(const PointT& point, const Vec3i& key)
+typename VoxelMap<P>::Voxel* VoxelMap<P>::createVoxel(
+    const PointT& point,
+    const Vec3i& key)
 {
-    const int32_t index = static_cast<int32_t>(this->voxels.size());
-    Voxel& voxel = this->voxels.emplace_back();
+    const uint8_t num_neighbors = this->updateNeighbors(key, false);
+
+    const Vec3i block_key = blockKeyOf(key);
+    Block* block = this->findBlock(block_key);
+    if (!block)
+    {
+        block = this->createBlock(block_key);
+    }
+    const int index = indexInBlock(key);
+    block->used_rows[index >> 3] |= 1 << (index & 7);
+    block->indices[index] = static_cast<uint16_t>(block->voxels.size());
+
+    Voxel& voxel = block->voxels.emplace_back();
     voxel.point = point;
     voxel.key = key;
     voxel.num_points = 1;
-
-    this->setIndex(key, index);
-    this->outdateSurfaces(key);
-    return index;
+    voxel.num_neighbors = num_neighbors;
+    this->num_voxels++;
+    return &voxel;
 }
 
 template<typename P>
@@ -279,6 +254,61 @@ void VoxelMap<P>::mergePoint(Voxel& voxel, const PointT& point)
 }
 
 
+// --- Removal -----------------------------------------------------------------
+
+template<typename P>
+template<typename Function_T>
+void VoxelMap<P>::findRemoved(Block& block, Function_T&& is_gone)
+{
+    for (size_t index = 0; index < block.voxels.size(); index++)
+    {
+        if (is_gone(block.voxels[index]))
+        {
+            this->removed_voxels.push_back(
+                Location{&block, static_cast<uint16_t>(index)});
+        }
+    }
+}
+
+template<typename P>
+size_t VoxelMap<P>::eraseRemoved()
+{
+    // from the back, since the last voxel of a block fills the gap
+    for (auto it = this->removed_voxels.rbegin();
+         it != this->removed_voxels.rend();
+         ++it)
+    {
+        this->eraseVoxel(*it);
+    }
+    const size_t num_removed = this->removed_voxels.size();
+    this->removed_voxels.clear();
+    return num_removed;
+}
+
+template<typename P>
+void VoxelMap<P>::eraseVoxel(const Location& location)
+{
+    Block& block = *location.block;
+    const Vec3i key = block.voxels[location.index].key;
+    const int index = indexInBlock(key);
+    block.used_rows[index >> 3] &= ~(1 << (index & 7));
+
+    if (location.index + 1u < block.voxels.size())
+    {
+        block.voxels[location.index] = block.voxels.back();
+        block.indices[indexInBlock(block.voxels.back().key)] = location.index;
+    }
+    block.voxels.pop_back();
+    this->num_voxels--;
+    if (block.voxels.empty())
+    {
+        this->eraseBlock(blockKeyOf(key));  // not block.key: that goes with it
+    }
+
+    this->updateNeighbors(key, true);
+}
+
+
 // --- Surfaces ----------------------------------------------------------------
 
 template<typename P>
@@ -289,16 +319,23 @@ bool VoxelMap<P>::Surface::isFlat() const
 }
 
 template<typename P>
-void VoxelMap<P>::outdateSurfaces(const Vec3i& key)
+uint8_t VoxelMap<P>::updateNeighbors(const Vec3i& key, bool is_gone)
 {
+    uint8_t num_neighbors = 0;
     this->forEachAround(
         key,
         voxel_map::SURFACE_REACH,
-        [this](int32_t index)
+        [&](Voxel& voxel)
         {
-            this->voxels[index].is_surface_outdated = true;
-            this->voxels[index].is_shown_surface_outdated = true;
+            if ((voxel.key - key).squaredNorm() <=
+                voxel_map::MAX_NEIGHBOR_DISTANCE_SQ)
+            {
+                voxel.num_neighbors += is_gone ? -1 : 1;
+                voxel.is_surface_outdated = true;
+                num_neighbors++;
+            }
         });
+    return num_neighbors;
 }
 
 template<typename P>
@@ -312,20 +349,12 @@ void VoxelMap<P>::updateSurface(Voxel& voxel) const
 }
 
 template<typename P>
-void VoxelMap<P>::updateShownSurface(Voxel& voxel) const
+typename VoxelMap<P>::Vec3f VoxelMap<P>::facingNormal(const Voxel& voxel)
 {
-    if (voxel.is_shown_surface_outdated)
-    {
-        voxel.is_shown_surface_outdated = false;
-        voxel.shown_surface = this->fitSurface(voxel);
-    }
-
     // the fit gives either side, at random
-    Vec3f& normal = voxel.shown_surface.normal;
-    if (normal.dot(voxel.seen_from - voxel.point.getVector3fMap()) < 0.f)
-    {
-        normal = -normal;
-    }
+    const Vec3f& normal = voxel.surface.normal;
+    const Vec3f to_lidar = voxel.seen_from - voxel.point.getVector3fMap();
+    return normal.dot(to_lidar) < 0.f ? Vec3f{-normal} : normal;
 }
 
 template<typename P>
@@ -340,10 +369,10 @@ typename VoxelMap<P>::Surface VoxelMap<P>::fitSurface(const Voxel& voxel) const
     this->forEachAround(
         voxel.key,
         voxel_map::SURFACE_REACH,
-        [&](int32_t index)
+        [&](const Voxel& other)
         {
-            const Vec3f offset = this->voxels[index].point.getVector3fMap() -
-                                 voxel.point.getVector3fMap();
+            const Vec3f offset =
+                other.point.getVector3fMap() - voxel.point.getVector3fMap();
             if (offset.squaredNorm() < max_distance * max_distance)
             {
                 sum_of_squares.noalias() += offset * offset.transpose();
@@ -353,7 +382,6 @@ typename VoxelMap<P>::Surface VoxelMap<P>::fitSurface(const Voxel& voxel) const
         });
 
     Surface surface;
-    surface.num_neighbors = static_cast<uint8_t>(num_points - 1);
     if (num_points < voxel_map::MIN_SURFACE_POINTS)
     {
         return surface;
@@ -427,38 +455,6 @@ typename VoxelMap<P>::Block* VoxelMap<P>::findBlock(
 }
 
 template<typename P>
-int32_t VoxelMap<P>::findVoxel(const Vec3i& key) const
-{
-    const Block* block = this->findBlock(blockKeyOf(key));
-    return block ? block->indices[indexInBlock(key)] : -1;
-}
-
-template<typename P>
-void VoxelMap<P>::setIndex(const Vec3i& key, int32_t index)
-{
-    const Vec3i block_key = blockKeyOf(key);
-    Block* block = this->findBlock(block_key);
-    if (!block)
-    {
-        block = this->createBlock(block_key);
-    }
-
-    const int index_in_block = indexInBlock(key);
-    uint8_t& used_row = block->used_rows[index_in_block >> 3];
-    const uint8_t bit = static_cast<uint8_t>(1 << (index_in_block & 7));
-    used_row = index >= 0 ? used_row | bit : used_row & ~bit;
-
-    int32_t& current_index = block->indices[index_in_block];
-    block->num_voxels += (index >= 0) - (current_index >= 0);
-    current_index = index;
-
-    if (block->num_voxels <= 0)
-    {
-        this->eraseBlock(block_key);
-    }
-}
-
-template<typename P>
 typename VoxelMap<P>::Block* VoxelMap<P>::createBlock(const Vec3i& block_key)
 {
     auto& block = this->blocks[block_key];
@@ -479,6 +475,16 @@ void VoxelMap<P>::eraseBlock(const Vec3i& block_key)
         this->regions.erase(found);
     }
     this->blocks.erase(block_key);
+}
+
+template<typename P>
+typename VoxelMap<P>::Voxel* VoxelMap<P>::findVoxel(const Vec3i& key) const
+{
+    Block* block = this->findBlock(blockKeyOf(key));
+    const int index = indexInBlock(key);
+    return block && block->used_rows[index >> 3] >> (index & 7) & 1
+               ? &block->voxels[block->indices[index]]
+               : nullptr;
 }
 
 template<typename P>
@@ -503,7 +509,7 @@ void VoxelMap<P>::forEachAround(
             for (block_key.z() = min_block.z(); block_key.z() <= max_block.z();
                  block_key.z()++)
             {
-                const Block* block = this->findBlock(block_key);
+                Block* block = this->findBlock(block_key);
                 if (!block)
                 {
                     continue;
@@ -518,11 +524,13 @@ void VoxelMap<P>::forEachAround(
                 {
                     for (int y = from.y(); y <= to.y(); y++)
                     {
-                        const int32_t* row = block->indices + (x << 6 | y << 3);
+                        const uint16_t* row =
+                            block->indices + (x << 6 | y << 3);
                         uint32_t used = block->used_rows[x << 3 | y] & z_bits;
                         for (; used; used &= used - 1)
                         {
-                            function(row[std::countr_zero(used)]);
+                            function(
+                                block->voxels[row[std::countr_zero(used)]]);
                         }
                     }
                 }
@@ -546,7 +554,7 @@ void VoxelMap<P>::forEachBlockInBox(
     const Vec3f max_block = ((max + margin) / block_size).array().floor();
     const auto visit = [&](const Region& region)
     {
-        for (const Block* block : region)
+        for (Block* block : region)
         {
             const Vec3f key = block->key.template cast<float>();
             if ((key.array() >= min_block.array()).all() &&
@@ -597,33 +605,21 @@ void VoxelMap<P>::forEachInBox(
     const Vec3f& max,
     Function_T&& function) const
 {
-    if (this->voxels.size() <
-        voxel_map::MIN_SPARSENESS * this->countInBox(min, max))
-    {
-        for (size_t index = 0; index < this->voxels.size(); index++)
-        {
-            if (!this->voxels[index].is_removed)
-            {
-                function(static_cast<int32_t>(index));
-            }
-        }
-        return;
-    }
-
     this->forEachBlockInBox(
         min,
         max,
         [&](const Block& block)
-        {
-            for (int row = 0; row < BLOCK_SIDE * BLOCK_SIDE; row++)
-            {
-                uint32_t used = block.used_rows[row];
-                for (; used; used &= used - 1)
-                {
-                    function(block.indices[row << 3 | std::countr_zero(used)]);
-                }
-            }
-        });
+        { std::for_each(block.voxels.begin(), block.voxels.end(), function); });
+}
+
+template<typename P>
+template<typename Function_T>
+void VoxelMap<P>::forEach(Function_T&& function)
+{
+    for (auto& [key, block] : this->blocks)
+    {
+        std::for_each(block->voxels.begin(), block->voxels.end(), function);
+    }
 }
 
 template<typename P>
@@ -633,7 +629,7 @@ size_t VoxelMap<P>::countInBox(const Vec3f& min, const Vec3f& max) const
     this->forEachBlockInBox(
         min,
         max,
-        [&](const Block& block) { count += block.num_voxels; });
+        [&](const Block& block) { count += block.voxels.size(); });
     return count;
 }
 
