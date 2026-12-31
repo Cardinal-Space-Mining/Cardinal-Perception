@@ -150,8 +150,8 @@ public:
     void extractPoints(const Vec3f& min, const Vec3f& max, PointCloudT& output)
         const;
     /* Overwrites the output with all points, their normals, which face where the
-     * LiDAR was, and the curvature, see VoxelMap::Surface. Brings both up to
-     * date for that. */
+     * LiDAR was, and the curvature, see VoxelMap::Surface. Both are to be looked
+     * at only: they can be a few calls behind the points. */
     void extractAll(pcl::PointCloud<pcl::PointNormal>& output);
 
     inline size_t numPoints() const { return this->voxel_map.size(); }
@@ -176,6 +176,7 @@ protected:
     UpdateResult finishUpdate(const Vec3f& origin, const PointCloudT& points);
 
     void collide(const Vec3f& origin, UpdateResult& result);
+    static bool isTurnOf(const Voxel& voxel, uint32_t round, uint32_t interval);
     bool isGone(
         Voxel& voxel,
         const Vec3f& position,
@@ -193,7 +194,8 @@ protected:
         float along,
         float aside,
         Voxel& voxel) const;
-    bool isLone(Voxel& voxel) const;
+    static bool isStray(const Voxel& voxel);
+    static bool isLone(const Voxel& voxel);
     bool isPassedBeneath(
         const Vec3f& position,
         const BeamIndex::Heading& heading) const;
@@ -205,8 +207,8 @@ protected:
 
     VoxelMapT voxel_map;
     BeamIndex beam_index;
-    std::vector<int32_t> gone_indices;
     uint32_t update_count{0};
+    uint32_t extract_count{0};
 
     Vec3f bounds_min = Vec3f::Constant(-std::numeric_limits<float>::infinity());
     Vec3f bounds_max = Vec3f::Constant(std::numeric_limits<float>::infinity());

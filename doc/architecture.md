@@ -37,7 +37,9 @@ Terrain mapping models the surfaces around the robot with a set of points. They 
     * nothing, but it was hit once or twice only and has hardly any points around it: it is removed after some 40 scans. The LiDAR reports such points between two surfaces, when a beam meets both, and in dust.
 5. Add the scan points within `add_max_range` to the voxel map (`VoxelMap`).
 
-How long an iteration takes depends on the scan and on the map points within reach, not on the size of the map: the voxel map finds the points in a box without going through the others.
+How long an iteration takes depends on the scan and on the map points within reach, not on the size of the map: the voxel map finds the points in a box without going through the others. It also takes longer while the LiDAR moves, since more points come and go. Voxels are stored in blocks of 8 x 8 x 8, so that a voxel's neighbors are next to it in memory.
+
+The whole map with its normals (`map_cloud`) is only made if something subscribes to it, and `map_cloud_rate` times a second at most: for a large map, that takes longer than an iteration.
 
 Normals and curvatures are only worked out for points that a beam meets, and only if the points around them have changed. The curvature is the share of the variance of the points around that is across their plane, as in PCL, and says whether there is a flat surface. A plane that the beam runs along isn't taken for a surface, since the LiDAR can't see one that flat: it is a streak of points that something left which moved through the beam.
 
