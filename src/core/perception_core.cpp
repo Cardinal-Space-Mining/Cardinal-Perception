@@ -39,9 +39,11 @@
 
 #include "perception.hpp"
 
+#include <vector>
 #include <sstream>
 #include <utility>
 #include <iostream>
+#include <algorithm>
 
 #include <csm_metrics/profiling.hpp>
 #include <csm_utils/geometry.hpp>
@@ -111,6 +113,11 @@ public:
     std::vector<
         std::tuple<std::string, std::vector<double>, std::vector<double>>>
         excl_zones;
+
+    // dust filter
+    bool dust_filter_enabled;
+    float dust_filter_max_range;
+    float dust_filter_min_intensity;
 
     // trajectory filter
     double trjf_sample_window_s;
@@ -250,6 +257,12 @@ std::ostream& operator<<(std::ostream& os, const PerceptionConfig& config)
         os << " |  (none)\n";
     }
     os << " |\n"
+          " +- DUST FILTER\n"
+       << align("Enabled") << (config.dust_filter_enabled ? "true" : "false")
+       << "\n"
+       << align("Max Range") << config.dust_filter_max_range << " meters\n"
+       << align("Min Intensity") << config.dust_filter_min_intensity << "\n"
+       << " |\n"
        << " +- TRAJECTORY FILTER\n"
        << align("Sample Window") << config.trjf_sample_window_s << " seconds\n"
        << align("Filter Window") << config.trjf_filter_window_s << " seconds\n"
@@ -405,6 +418,16 @@ void PerceptionNode::shutdown()
 
 
 
+void PerceptionNode::updateDustFilter()
+{
+    this->localization_worker.setDustFilter(
+        this->get_parameter("dust_filter.enabled").as_bool(),
+        static_cast<float>(
+            this->get_parameter("dust_filter.max_range").as_double()),
+        static_cast<float>(
+            this->get_parameter("dust_filter.min_intensity").as_double()));
+}
+
 void PerceptionNode::getParams(PerceptionConfig& config)
 {
     util::declare_param(this, "map_frame_id", config.map_frame, "map");
@@ -463,6 +486,38 @@ void PerceptionNode::getParams(PerceptionConfig& config)
             config.excl_zones.pop_back();
         }
     }
+
+    // --- DUST FILTER ---------------------------------------------------------
+    util::declare_param(
+        this,
+        "dust_filter.enabled",
+        config.dust_filter_enabled,
+        false);
+    util::declare_param(
+        this,
+        "dust_filter.max_range",
+        config.dust_filter_max_range,
+        1.7);
+    // 80 % of the multiScan's full scale: ground returns 65 %
+    util::declare_param(
+        this,
+        "dust_filter.min_intensity",
+        config.dust_filter_min_intensity,
+        52428.);
+    this->updateDustFilter();
+    this->params_changed_callback = this->add_post_set_parameters_callback(
+        [this](const std::vector<rclcpp::Parameter>& params)
+        {
+            const bool is_ours = std::any_of(
+                params.begin(),
+                params.end(),
+                [](const rclcpp::Parameter& param)
+                { return param.get_name().starts_with("dust_filter."); });
+            if (is_ours)
+            {
+                this->updateDustFilter();
+            }
+        });
 
     // --- TRAJECTORY FILTER ---------------------------------------------------
     util::declare_param(
