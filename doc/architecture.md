@@ -26,12 +26,12 @@ Terrain mapping models the surfaces around the robot with a set of points. They 
 #### KFC Map Iteration Steps
 1. Remove map points that are out of bounds.
 2. Calculate the direction and length of each scan point's beam from the LiDAR position, and sort the beams into a table by direction (`BeamIndex`).
-3. For each map point within `delete_max_range`, look up the beams that pass within `frustum_search_radius` and `radial_distance_thresh` of it. If the points around it form a plane, what counts is where the beam meets that plane.
+3. For each map point within `delete_max_range`, look up the beams that pass within `frustum_search_radius` and `radial_distance_thresh` of it. If the points around it form a plane, what counts is where the beam meets that plane. If they are too rough or too few for that, they may still lie on a surface that the beam grazes, such as the ground when the LiDAR is close to it: a beam then only counts if it ends further before or behind the point than such a surface could explain. The rougher the points and the flatter the angle, the further that is.
 4. Decide what happens to the point:
     * a beam ends on it: it stays, whatever the others say;
     * a beam ends beyond it: it is removed;
     * a beam ends up to `replace_depth` in front of it: it is removed, since the surface has moved;
-    * a beam ends further in front of it: it is out of sight, and stays. If it was hardly ever hit it is removed after a while, since reflections appear below the ground;
+    * a beam ends further in front of it: it is out of sight, and stays. If it was hardly ever hit and has few points around it, it is removed after a while, since reflections appear below the ground;
     * no beam meets it, but the next one below passes underneath and carries on: it is in the air, and is removed if that keeps happening. The rings of the LiDAR are far apart, so this is what clears most of what somebody leaves behind who walked by;
     * a beam just misses it and carries on, and there is little around it: the same;
     * nothing, but it was hit once or twice only and has hardly any points around it: it is removed after some 40 scans. The LiDAR reports such points between two surfaces, when a beam meets both, and in dust.

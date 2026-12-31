@@ -53,7 +53,8 @@ namespace perception
 namespace kfc_map
 {
 
-// points of up to so many hits don't stay out of sight
+// points of up to so many hits don't stay out of sight, unless they have at
+// least MIN_SAFE_NEIGHBORS
 inline constexpr int MAX_STRAY_POINTS = 5;
 // nor do those of up to so many hits with fewer neighbors than this stay
 inline constexpr int MAX_LONE_POINTS = 2;
@@ -327,6 +328,12 @@ void KFCMap<PointT>::judge(
             return;
         }
     }
+    else if (
+        std::abs(beam.length - along) <=
+        resolution + grazingRatio(beam, voxel.surface) * aside)
+    {
+        return;
+    }
 
     // --- Where does it end? --------------------------------------------------
     const float beyond = beam.length - crossing;
@@ -348,6 +355,22 @@ void KFCMap<PointT>::judge(
     {
         evidence.is_hidden = true;
     }
+}
+
+/* How far before or behind a point a beam can end while both are on the same
+ * surface, for every m that it passes beside the point. For surfaces that aren't
+ * flat, where only the angle is roughly known. */
+template<typename PointT>
+float KFCMap<PointT>::grazingRatio(const Beam& beam, const Surface& surface)
+{
+    if (!std::isfinite(surface.curvature))
+    {
+        return kfc_map::MIN_BEYOND_RATIO;
+    }
+    // the rougher the surface, the less certain its normal
+    const float incidence = std::abs(beam.direction.dot(surface.normal)) -
+                            std::sqrt(surface.curvature);
+    return 1.f / std::max(incidence, kfc_map::MIN_INCIDENCE);
 }
 
 /* Whether a beam that passes a point this close goes on behind it, and not just
@@ -377,7 +400,8 @@ bool KFCMap<PointT>::isJustMissed(
 template<typename PointT>
 bool KFCMap<PointT>::isStray(const Voxel& voxel)
 {
-    return voxel.num_points <= kfc_map::MAX_STRAY_POINTS;
+    return voxel.num_points <= kfc_map::MAX_STRAY_POINTS &&
+           voxel.num_neighbors < kfc_map::MIN_SAFE_NEIGHBORS;
 }
 
 template<typename PointT>

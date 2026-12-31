@@ -71,11 +71,13 @@ namespace perception
  * What a sweep says about a map point:
  *  1. A beam through it that ends further away: it is gone. "Through" means
  *     through the surface that the points around it form, so that beams which
- *     graze flat ground leave it alone.
+ *     graze flat ground leave it alone. Where these are too rough or too few
+ *     for a flat surface, a beam that may graze one has to go on for longer.
  *  2. A beam that ends a little in front of it: there is a new surface, and the
  *     old one goes, so that surfaces stay thin. Further behind it is only out of
- *     sight, and stays, unless it was hardly ever hit: reflections show up
- *     below the ground, where no beam could ever go through them.
+ *     sight, and stays, unless it was hardly ever hit and has little around it:
+ *     reflections show up below the ground, where no beam could ever go through
+ *     them.
  *  3. A beam that passes straight below and carries on: the point is in the air,
  *     with nothing that it could stand on. This clears what someone who walked
  *     by leaves in the gaps between the sensor's rings, which hardly any beam
@@ -159,6 +161,7 @@ public:
 
 protected:
     using Voxel = typename VoxelMapT::Voxel;
+    using Surface = typename VoxelMapT::Surface;
     using Beam = BeamIndex::Beam;
 
     /* What the beams of one sweep say about a point */
@@ -188,6 +191,7 @@ protected:
         float range,
         Voxel& voxel,
         Evidence& evidence) const;
+    static float grazingRatio(const Beam& beam, const Surface& surface);
     bool isJustMissed(
         const Beam& beam,
         const Vec3f& position,
