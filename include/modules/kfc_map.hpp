@@ -149,9 +149,9 @@ public:
     /* Overwrites the output with the points inside of a box. */
     void extractPoints(const Vec3f& min, const Vec3f& max, PointCloudT& output)
         const;
-    /* Overwrites the output with all points and their normals, which face where
-     * the LiDAR was, and are zero where there is no telling. Brings the normals
-     * up to date for that. */
+    /* Overwrites the output with all points, their normals, which face where the
+     * LiDAR was, and the curvature, see VoxelMap::Surface. Brings both up to
+     * date for that. */
     void extractAll(pcl::PointCloud<pcl::PointNormal>& output);
 
     inline size_t numPoints() const { return this->voxel_map.size(); }
@@ -170,29 +170,6 @@ protected:
         bool is_replaced{false};
         bool is_hidden{false};
     };
-
-    // points of up to so many hits don't stay out of sight
-    static constexpr int MAX_STRAY_POINTS = 5;
-    // nor do those of up to so many hits with fewer neighbors than this stay
-    static constexpr int MAX_LONE_POINTS = 2;
-    static constexpr int MIN_LONE_NEIGHBORS = 4;
-    // times that either is found so before it is removed
-    static constexpr int MAX_MISSES = 12;
-    // doubts (3.) that a point can withstand at most
-    static constexpr int MAX_DOUBTS = 10;
-    // just missed is up to so many times radial_dist_thresh, and counts for
-    // points with fewer neighbors than this
-    static constexpr float NEAR_MISS_RATIO = 2.f;
-    static constexpr int MIN_SAFE_NEIGHBORS = 8;
-    // beams beneath and lone points are checked for one in so many points per
-    // sweep
-    static constexpr uint32_t CHECK_INTERVAL = 3;
-    // how much further than its distance to the point a beam below has to go
-    static constexpr float MIN_BEYOND_RATIO = 3.f;
-    // the sensor doesn't see surfaces flatter than this (sine): what looks like
-    // one is a streak of points along the beams, which somebody left who walked
-    // through them, or an edge that they grazed
-    static constexpr float MIN_INCIDENCE = 0.05f;
 
 protected:
     void addBeams(const Vec3f& origin, const PointCloudT& points);
