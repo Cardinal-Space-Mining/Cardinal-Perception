@@ -127,6 +127,11 @@ public:
     double trjf_max_linear_dev_thresh;
     double trjf_max_angular_dev_thresh;
 
+    // map alignment
+    int align_min_measurements;
+    double align_max_linear_dev;
+    double align_max_angular_dev;
+
     // lidar fiducial detector
     double lfd_detection_radius;
     double lfd_plane_seg_thickness;
@@ -137,6 +142,9 @@ public:
     double lfd_max_proportion_leftover;
     int lfd_min_num_input_points;
     int lfd_min_plane_seg_points;
+    bool lfd_level_with_gravity;
+    double lfd_gravity_window_s;
+    double lfd_max_boards_lean;
 
     // mapping
     double kfc_frustum_search_radius;
@@ -275,6 +283,12 @@ std::ostream& operator<<(std::ostream& os, const PerceptionConfig& config)
        << align("Angular Dev Thresh") << config.trjf_max_angular_dev_thresh
        << "\n"
        << " |\n"
+          " +- MAP ALIGNMENT\n"
+       << align("Min Measurements") << config.align_min_measurements << "\n"
+       << align("Max Linear Dev") << config.align_max_linear_dev << " meters\n"
+       << align("Max Angular Dev") << config.align_max_angular_dev
+       << " radians\n"
+       << " |\n"
           " +- ODOMETRY\n"
           " |  (not implemented)\n";
 
@@ -295,8 +309,12 @@ std::ostream& operator<<(std::ostream& os, const PerceptionConfig& config)
        << (config.lfd_max_proportion_leftover * 100) << "%\n"
        << align("Min Num Input Points") << config.lfd_min_num_input_points
        << "\n"
-       << align("Min Num Seg Points") << config.lfd_min_plane_seg_points
-       << "\n";
+       << align("Min Num Seg Points") << config.lfd_min_plane_seg_points << "\n"
+       << align("Level With Gravity")
+       << (config.lfd_level_with_gravity ? "true" : "false") << "\n"
+       << align("Gravity Window") << config.lfd_gravity_window_s << " seconds\n"
+       << align("Max Boards Lean") << config.lfd_max_boards_lean
+       << " radians\n";
 #endif
 
     // #if MAPPING_ENABLED
@@ -559,6 +577,28 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         config.trjf_max_linear_dev_thresh,
         config.trjf_max_angular_dev_thresh);
 
+    // --- MAP ALIGNMENT -------------------------------------------------------
+    util::declare_param(
+        this,
+        "map_alignment.min_measurements",
+        config.align_min_measurements,
+        10);
+    util::declare_param(
+        this,
+        "map_alignment.max_linear_deviation",
+        config.align_max_linear_dev,
+        0.05);
+    util::declare_param(
+        this,
+        "map_alignment.max_angular_deviation",
+        config.align_max_angular_dev,
+        0.05);
+
+    this->localization_worker.transform_sync.getAverage().applyParams(
+        static_cast<size_t>(std::max(config.align_min_measurements, 1)),
+        config.align_max_linear_dev,
+        config.align_max_angular_dev);
+
     // --- LIDAR FIDUCIAL DETECTOR ---------------------------------------------
 #if LFD_ENABLED
     util::declare_param(
@@ -606,9 +646,27 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         "fiducial_detection.min_plane_seg_points",
         config.lfd_min_plane_seg_points,
         15);
+    util::declare_param(
+        this,
+        "fiducial_detection.level_with_gravity",
+        config.lfd_level_with_gravity,
+        true);
+    util::declare_param(
+        this,
+        "fiducial_detection.gravity_window_s",
+        config.lfd_gravity_window_s,
+        5.);
+    util::declare_param(
+        this,
+        "fiducial_detection.max_boards_lean",
+        config.lfd_max_boards_lean,
+        0.26);
 
+    this->localization_worker.gravity_window_s = config.lfd_gravity_window_s;
+    this->localization_worker.max_boards_lean = config.lfd_max_boards_lean;
     this->localization_worker.fiducial_detector.configDetector(
-        LFD_ESTIMATE_GROUND_PLANE | LFD_PREFER_USE_GROUND_SAMPLE);
+        LFD_ESTIMATE_GROUND_PLANE | LFD_PREFER_USE_GROUND_SAMPLE |
+        (config.lfd_level_with_gravity ? LFD_LEVEL_WITH_UP_VECTOR : 0));
     this->localization_worker.fiducial_detector.applyParams(
         config.lfd_detection_radius,
         config.lfd_plane_seg_thickness,

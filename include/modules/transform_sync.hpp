@@ -52,6 +52,7 @@
 #include <csm_utils/geometry.hpp>
 #include <csm_utils/time_cvt.hpp>
 
+#include "pose_average.hpp"
 #include "trajectory_filter.hpp"
 
 
@@ -68,7 +69,11 @@ namespace perception
 /** Utility container for synchronizing the publishing of transform updates
  *  given an [assumed singular] odometry thread and [assumed singular] global
  *  measurement thread. It is also assumed that the odometry thread "seeds"
- *  all measurement instances. */
+ *  all measurement instances.
+ *
+ *  The map to odom transform is the average of all measurements that the
+ *  trajectory filter accepted. It isn't published until enough of them agree,
+ *  so whoever waits for it gets a settled one. */
 template<typename Pose3_T = util::geom::Pose3d>
 class TransformSynchronizer
 {
@@ -116,8 +121,14 @@ public:
     void endMeasurementIterationSuccess(const Pose3_<F>& tf, double ts);
     void endMeasurementIterationFailure();
 
+    /* Forget the measurements so far, since odometry has drifted since then.
+     * The current map to odom transform stays until the new one has settled. */
+    void restartMeasurements();
+
     TrajectoryFilterT& getFilter();
     const TrajectoryFilterT& getFilter() const;
+    /* The pose of the map in odometry's frame. */
+    PoseAverage& getAverage();
 
     PoseTf3 getOdomTf() const;
     PoseTf3 getMapTf() const;
@@ -131,6 +142,7 @@ protected:
     tf2_ros::TransformBroadcaster& tf_broadcaster;
     tf2_ros::Buffer* tf_buffer{nullptr};
     TrajectoryFilterT trajectory_filter;
+    PoseAverage map_average;
 
     std::string map_frame;
     std::string odom_frame;
@@ -148,6 +160,8 @@ protected:
     PoseTf3 map_tf;
     double odom_stamp{0.};
     double map_stamp{0.};
+    double newest_averaged_stamp{0.};
+    bool has_map{false};
 
 private:
     bool resolveOdomSucceeded() const;
@@ -378,6 +392,23 @@ void TransformSynchronizer<P>::endMeasurementIterationFailure()
 
 
 template<typename P>
+void TransformSynchronizer<P>::restartMeasurements()
+{
+    std::unique_lock lock{this->mtx};
+
+    this->map_average.reset();
+    // Leaves out what is still in the trajectory filter's window
+    this->newest_averaged_stamp = this->odom_stamp;
+}
+
+
+template<typename P>
+PoseAverage& TransformSynchronizer<P>::getAverage()
+{
+    return this->map_average;
+}
+
+template<typename P>
 TransformSynchronizer<P>::TrajectoryFilterT&
     TransformSynchronizer<P>::getFilter()
 {
@@ -491,20 +522,36 @@ void TransformSynchronizer<P>::updateMap()
     using namespace util::geom::cvt::ops;
     using namespace util::tsq;
 
-    typename TrajectoryFilterT::template TStamped_<
-        typename TrajectoryFilterT::MeasPair>
-        filtered_meas = this->trajectory_filter.getFiltered();
+    const auto new_meas =
+        this->trajectory_filter.getTrajectory(this->newest_averaged_stamp);
+    if (new_meas.empty())
+    {
+        return;
+    }
 
-    typename PoseTf3::Tf_T absolute_tf, match_tf;
-    absolute_tf << value(filtered_meas).absolute;
-    match_tf << value(filtered_meas).odometry;
+    for (const auto& meas : new_meas)
+    {
+        typename PoseTf3::Tf_T absolute_tf, match_tf;
+        absolute_tf << value(meas).absolute;
+        match_tf << value(meas).odometry;
 
+        // Averaged as the map's pose in odometry's frame: its position is that
+        // of the fiducial, so an error in rotation doesn't move it, however far
+        // away odometry's origin is
+        this->map_average.add(
+            (match_tf * absolute_tf.inverse()).template cast<double>());
+    }
+    this->newest_averaged_stamp = tstamp(new_meas.back());
+
+    if (const auto map_to_odom = this->map_average.result())
     {
         std::unique_lock lock{this->tf_mtx};
 
-        this->map_tf.tf = (absolute_tf * match_tf.inverse());
+        this->map_tf.tf =
+            map_to_odom->inverse().template cast<typename Pose3::Scalar_T>();
         this->map_tf.pose << this->map_tf.tf;
-        this->map_stamp = tstamp(filtered_meas);
+        this->map_stamp = this->newest_averaged_stamp;
+        this->has_map = true;
     }
 }
 
@@ -512,6 +559,11 @@ template<typename P>
 void TransformSynchronizer<P>::publishMap()
 {
     using namespace util::geom::cvt::ops;
+
+    if (!this->has_map)
+    {
+        return;
+    }
 
     geometry_msgs::msg::TransformStamped tf_msg;
 

@@ -56,6 +56,12 @@
                     "max_angular_deviation": 0.02
                 }
             },
+            "map_alignment":
+            {
+                "min_measurements": 10,
+                "max_linear_deviation": 0.05,
+                "max_angular_deviation": 0.05
+            },
             "dlo":
             {
                 "use_timestamps_as_init": false,
@@ -158,7 +164,10 @@
                 "vox_resolution": 0.03,
                 "max_proportion_leftover": 0.05,
                 "min_num_input_points": 300,
-                "min_plane_seg_points": 80
+                "min_plane_seg_points": 80,
+                "level_with_gravity": true,
+                "gravity_window_s": 5.0,
+                "max_boards_lean": 0.26
             },
             "mapping":
             {

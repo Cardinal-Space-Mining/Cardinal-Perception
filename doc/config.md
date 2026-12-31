@@ -71,6 +71,14 @@ _Config block:_ `perception`
      * `max_angular_deviation` (Float) : **Maximum angular deviation threshold**
        - Default: `0.04`
 
+* `map_alignment` : **How the map to odom transform follows from the measurements that the trajectory filter accepts.** It is their mean, and isn't published before enough of them agree. Switching global alignment on starts a new mean; until that has settled, the previous transform stays.
+   * `min_measurements` (Integer) : **How many measurements have to agree, 1 to 100**
+     - Default: `10`
+   * `max_linear_deviation` (Float) : **How far from the middle one a measurement may be to agree (m)**
+     - Default: `0.05`
+   * `max_angular_deviation` (Float) : **How far from the middle one a measurement may be turned to agree (rad)**
+     - Default: `0.05`
+
 * `dlo` : **Odometry configuration - for advanced settings reference DLO**
    * `use_timestamps_as_init` (Boolean) : **Use timestamps for initial alignment**
      - Default: `true`
@@ -213,6 +221,12 @@ _Config block:_ `perception`
      - Default: `100`
    * `minimum_segmented_points` (Integer) : **Minimum number of segmented points for fiducial detection**
      - Default: `15`
+   * `level_with_gravity` (Boolean) : **Take the map's roll and pitch from the IMU, and only heading and position from the reflectors.** People place those by hand, so they lean. Needs an accelerometer without an offset, 0.17 m/s² tilt the map by 1°: the driver has to take it out (multiscan_driver's `imu.accelerometer.correct`). If `false`, the map is as tilted as the reflectors.
+     - Default: `true`
+   * `gravity_window_s` (Float) : **How many seconds of acceleration are averaged for that.** The robot may move and turn meanwhile; quiet moments count more.
+     - Default: `5.0`
+   * `max_boards_lean` (Float) : **Detections whose reflectors lean by more than this are ignored, with a warning (rad).** The lean of each detection is published on `metrics/fiducial/boards_lean`.
+     - Default: `0.26`
 
 * `traversibility` : **Traversibility analysis configuration**
    * `chunk_horizontal_range` (Float) : **Horizontal range for traversibility analysis**
