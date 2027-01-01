@@ -40,6 +40,7 @@
 #pragma once
 
 #include <cmath>
+#include <algorithm>
 
 #include "../kfc_map.hpp"
 
@@ -49,247 +50,448 @@ namespace csm
 namespace perception
 {
 
-template<typename PointT, typename MapT>
-void KFCMap<PointT, MapT>::applyParams(
-    double frustum_search_radius,
-    double radial_dist_thresh,
-    double surface_width,
-    double delete_max_range,
-    double add_max_range,
-    double voxel_res)
+namespace kfc_map
+{
+
+// points of up to so many hits don't stay out of sight, unless they have at
+// least MIN_SAFE_NEIGHBORS
+inline constexpr int MAX_STRAY_POINTS = 5;
+// nor do those of up to so many hits with fewer neighbors than this stay
+inline constexpr int MAX_LONE_POINTS = 2;
+inline constexpr int MIN_LONE_NEIGHBORS = 4;
+// times that either is found so before it is removed
+inline constexpr int MAX_MISSES = 12;
+// doubts (3.) that a point can withstand at most
+inline constexpr int MAX_DOUBTS = 10;
+// just missed is up to so many times radial_dist_thresh, and counts for
+// points with fewer neighbors than this
+inline constexpr float NEAR_MISS_RATIO = 2.f;
+inline constexpr int MIN_SAFE_NEIGHBORS = 8;
+// beams beneath and lone points are checked for one in so many points per
+// sweep
+inline constexpr uint32_t CHECK_INTERVAL = 3;
+// points whose normals are brought up to date at a time, to be looked at: while
+// the LiDAR moves, those of most points change all the time
+inline constexpr uint32_t MAX_SHOWN_UPDATES = 20000;
+// how much further than its distance to the point a beam below has to go
+inline constexpr float MIN_BEYOND_RATIO = 3.f;
+// the sensor doesn't see surfaces flatter than this (sine): what looks like
+// one is a streak of points along the beams, which somebody left who walked
+// through them, or an edge that they grazed
+inline constexpr float MIN_INCIDENCE = 0.05f;
+
+};  // namespace kfc_map
+
+template<typename PointT>
+void KFCMap<PointT>::applyParams(const Params& params, float voxel_size)
 {
     std::unique_lock<std::mutex> lock{this->mtx};
 
-    this->frustum_search_radius = frustum_search_radius;
-    this->radial_dist_thresh = radial_dist_thresh;
-    this->half_surface_width = surface_width / 2.;
-    this->delete_max_range = delete_max_range;
-    this->add_max_range = add_max_range;
-
-    if (voxel_res > 0.)
+    this->params = params;
+    if (voxel_size > 0.f && voxel_size != this->voxel_map.getResolution())
     {
-        this->map_octree.reconfigure(voxel_res);
+        this->voxel_map.reconfigure(voxel_size);
     }
 }
 
-template<typename PointT, typename MapT>
-void KFCMap<PointT, MapT>::setBounds(const Vec3f& min, const Vec3f& max)
+template<typename PointT>
+void KFCMap<PointT>::setBounds(const Vec3f& min, const Vec3f& max)
 {
     std::unique_lock<std::mutex> lock{this->mtx};
 
-    this->bounds_min = min.array();
-    this->bounds_max = max.array();
-
-    this->map_octree.crop(min, max, true);
+    this->bounds_min = min;
+    this->bounds_max = max;
+    this->voxel_map.crop(min, max);
 }
 
-template<typename PointT, typename MapT>
-template<int CollisionV, typename RayDirT>
-typename KFCMap<PointT, MapT>::UpdateResult KFCMap<PointT, MapT>::updateMap(
+
+// --- Update ------------------------------------------------------------------
+
+template<typename PointT>
+typename KFCMap<PointT>::UpdateResult KFCMap<PointT>::updateMap(
     const Vec3f& origin,
-    const PointCloudT& pts,
-    const std::vector<RayDirT>* inf_rays,
-    const pcl::Indices* pt_indices)
+    const PointCloudT& points)
 {
-    // 0. Init buffers ---------------------------------------------------------
-    UpdateResult results{};
-    if (pt_indices && pt_indices->size() <= 0)
-    {
-        return results;
-    }
+    std::unique_lock<std::mutex> lock{this->mtx};
 
-    pcl::Indices tmp_indices, points_to_add;
-    std::vector<float> tmp_dists;
-    std::set<pcl::index_t> submap_remove_indices;
+    this->addBeams(origin, points);
+    return this->finishUpdate(origin, points);
+}
+
+template<typename PointT>
+template<typename RayDirT>
+typename KFCMap<PointT>::UpdateResult KFCMap<PointT>::updateMap(
+    const Vec3f& origin,
+    const PointCloudT& points,
+    const std::vector<RayDirT>& null_rays)
+{
+    static_assert(pcl::traits::has_normal<RayDirT>::value);
 
     std::unique_lock<std::mutex> lock{this->mtx};
 
-    // 1. Use raw if empty -----------------------------------------------------
-    auto map_cloud_ptr = this->map_octree.getInputCloud();
-    if (map_cloud_ptr->empty())
+    this->addBeams(origin, points);
+    for (const RayDirT& ray : null_rays)
     {
-        // start with raw scan if map is empty
-        this->map_octree.addPoints(pts, pt_indices);
-        return results;
+        this->beam_index.addBeam(
+            ray.getNormalVector3fMap(),
+            std::numeric_limits<float>::infinity());
     }
+    return this->finishUpdate(origin, points);
+}
 
-    // 2. Collect indices for points within range from scanner origin ----------
-    PointT lp;
-    lp.getVector3fMap() = origin;
-    results.points_searched = this->map_octree.radiusSearch(
-        lp,
-        this->delete_max_range,
-        tmp_indices,
-        tmp_dists);
-
-    // 3. Compute range, direction for each point in submap --------------------
-    if (!this->submap_ranges)
+template<typename PointT>
+void KFCMap<PointT>::addBeams(const Vec3f& origin, const PointCloudT& points)
+{
+    this->beam_index.clear();
+    for (const PointT& point : points.points)
     {
-        this->submap_ranges = std::make_shared<CollisionPointCloudT>();
-    }
-    this->submap_ranges->clear();
-    this->submap_ranges->reserve(tmp_indices.size());
-
-    // IMPROVE: OMP parallelize
-    for (size_t i = 0; i < tmp_indices.size(); i++)
-    {
-        // store distance and original index for each submap point
-        auto& v = this->submap_ranges->points.emplace_back();
-        v.curvature = std::sqrt(tmp_dists[i]);
-        v.label = tmp_indices[i];
-
-        // store unit direction to each submap point from scanner
-        const auto& p = map_cloud_ptr->points[v.label];
-        v.getNormalVector3fMap() = (p.getVector3fMap() - origin);
-        v.getVector3fMap() = v.getNormalVector3fMap().normalized();
-    }
-    this->submap_ranges->width = this->submap_ranges->points.size();
-    this->submap_ranges->height = 1;
-
-    // 4. Build kdtree using unit directions of submap points ------------------
-    // TODO: handle no map points
-    this->collision_kdtree.setInputCloud(this->submap_ranges);
-
-    auto& scan_vec = pts.points;
-    points_to_add.reserve(pt_indices ? pt_indices->size() : scan_vec.size());
-
-    // 5. Analyze collisions for all input points ------------------------------
-    // IMPROVE: could possibly parallelize if the outputs are synchronized
-    for (size_t idx = 0;; idx++)
-    {
-        // 5-A. Handle selection
-        size_t i = idx;
-        if (pt_indices)
+        const Vec3f beam = point.getVector3fMap() - origin;
+        const float length = beam.norm();
+        if (std::isfinite(length) && length > 0.f)
         {
-            if (idx >= pt_indices->size())
-            {
-                break;
-            }
-            i = static_cast<size_t>((*pt_indices)[idx]);
+            this->beam_index.addBeam(beam / length, length);
         }
-        else if (idx >= scan_vec.size())
+    }
+}
+
+template<typename PointT>
+typename KFCMap<PointT>::UpdateResult KFCMap<PointT>::finishUpdate(
+    const Vec3f& origin,
+    const PointCloudT& points)
+{
+    UpdateResult result;
+    if (this->voxel_map.size() > 0)
+    {
+        this->beam_index.build(this->params.frustum_search_radius);
+        this->collide(origin, result);
+    }
+    this->addPoints(origin, points);
+    this->update_count++;
+
+    return result;
+}
+
+template<typename PointT>
+void KFCMap<PointT>::addPoints(const Vec3f& origin, const PointCloudT& points)
+{
+    for (const PointT& point : points.points)
+    {
+        const auto position = point.getArray3fMap();
+        // comparisons with NaN are false
+        if ((point.getVector3fMap() - origin).norm() <=
+                this->params.add_max_range &&
+            (position > this->bounds_min.array()).all() &&
+            (position < this->bounds_max.array()).all())
         {
-            break;
+            this->voxel_map.addPoint(point, origin);
         }
+    }
+}
 
-        // 5-B. Compute direction and range for input point
-        const auto& src_p = scan_vec[i];
-        CollisionPointT p;
-        p.getNormalVector3fMap() = (src_p.getVector3fMap() - origin);
-        p.curvature = p.getNormalVector3fMap().norm();
-        p.getVector3fMap() = p.getNormalVector3fMap().normalized();
 
-        // 5-C. Search for points with directions in angular range using kdtree
-        tmp_indices.clear();
-        tmp_dists.clear();
-        this->collision_kdtree.radiusSearch(
-            p,
-            this->frustum_search_radius,
-            tmp_indices,
-            tmp_dists);
+// --- Collisions --------------------------------------------------------------
 
-        // 5-D. Compare input point to all points in search set to analyze collisions
-        for (size_t j = 0; j < tmp_indices.size(); j++)
+template<typename PointT>
+void KFCMap<PointT>::collide(const Vec3f& origin, UpdateResult& result)
+{
+    // threads would save about a ms per sweep here, but OpenMP's keep a core
+    // busy while they wait for the next one
+    const Vec3f reach = Vec3f::Constant(this->params.delete_max_range);
+    result.points_deleted = static_cast<uint32_t>(this->voxel_map.removeIf(
+        origin - reach,
+        origin + reach,
+        [&](Voxel& voxel)
         {
-            pcl::index_t k = tmp_indices[j];
-            // k indexes the submap -- normals are stored by map index
-            const pcl::index_t map_idx = this->submap_ranges->points[k].label;
-            const auto& map_normal = this->map_octree.pointNormals()[map_idx];
-
-            // only consider keeping the point if it has a valid normal
-            if (!(CollisionV & KF_COLLISION_MODEL_REMOVE_INVALID_NORMALS) ||
-                !std::isnan(map_normal[4]))
+            const Vec3f position = voxel.point.getVector3fMap() - origin;
+            const float range = position.norm();
+            if (range > this->params.delete_max_range || range <= 0.f)
             {
-                if constexpr (CollisionV & KF_COLLISION_MODEL_USE_RADIAL)
-                {
-                    // keep the point if it's outside the radial zone
-                    if ((this->submap_ranges->points[k].curvature *
-                         std::sqrt(tmp_dists[j])) > this->radial_dist_thresh)
-                    {
-                        continue;
-                    }
-                }
-
-                // find local plane intersection, and keep the point if the new
-                // point is "in range" of this sample
-                auto n = map_normal.template head<3>();
-                const float inv_a = 1.f / p.getVector3fMap().dot(n);
-                const float b =
-                    this->submap_ranges->points[k].getNormalVector3fMap().dot(
-                        n);
-
-                if (std::isinf(inv_a) ||
-                    (std::abs(p.curvature - b * inv_a) <=
-                     static_cast<float>(this->half_surface_width) /* * inv_a*/))
-                {
-                    continue;
-                }
+                return false;
             }
 
-            submap_remove_indices.insert(this->submap_ranges->points[k].label);
-        }
+            result.points_searched++;
+            return this->isGone(
+                voxel,
+                position,
+                range,
+                isTurnOf(voxel, this->update_count, kfc_map::CHECK_INTERVAL));
+        }));
+}
 
-        // 5-E. Add point if it's in the currently configured bounds
-        if ((src_p.getArray3fMap() > this->bounds_min).all() &&
-            (src_p.getArray3fMap() < this->bounds_max).all() &&
-            (p.curvature <= this->add_max_range))
+/* Whether it is a voxel's turn for something that is done for one in so many at
+ * a time. */
+template<typename PointT>
+bool KFCMap<PointT>::isTurnOf(
+    const Voxel& voxel,
+    uint32_t round,
+    uint32_t interval)
+{
+    return (static_cast<uint32_t>(voxel.key.sum()) + round) % interval == 0;
+}
+
+/* @param position Where the point is from the LiDAR.
+ * @param is_its_turn Whether to check what isn't checked in every sweep. */
+template<typename PointT>
+bool KFCMap<PointT>::isGone(
+    Voxel& voxel,
+    const Vec3f& position,
+    float range,
+    bool is_its_turn) const
+{
+    const auto heading = BeamIndex::headingOf(position / range);
+    Evidence evidence;
+    this->beam_index.forEachNear(
+        heading,
+        [&](const Beam& beam)
         {
-            points_to_add.push_back(i);
-        }
-    }
-
-    // 6. Repeat previous process with infinite ray directions, if provided ----
-    if (inf_rays)
-    {
-        for (const RayDirT& r : *inf_rays)
-        {
-            CollisionPointT p;
-            p.getVector3fMap() = r.getNormalVector3fMap();
-
-            tmp_indices.clear();
-            tmp_dists.clear();
-            this->collision_kdtree.radiusSearch(
-                p,
-                this->frustum_search_radius,
-                tmp_indices,
-                tmp_dists);
-
-            for (size_t i = 0; i < tmp_indices.size(); i++)
+            if (!evidence.is_hit)
             {
-                pcl::index_t k = tmp_indices[i];
-
-                if constexpr (CollisionV & KF_COLLISION_MODEL_USE_RADIAL)
-                {
-                    if ((this->submap_ranges->points[k].curvature *
-                         std::sqrt(tmp_dists[i])) > this->radial_dist_thresh)
-                    {
-                        continue;
-                    }
-                }
-
-                submap_remove_indices.insert(
-                    this->submap_ranges->points[k].label);
+                this->judge(beam, position, range, voxel, evidence);
             }
+        });
+
+    if (evidence.is_hit)
+    {
+        voxel.num_misses = 0;
+        voxel.num_doubts = 0;
+        return false;
+    }
+    if (evidence.is_passed_through || evidence.is_replaced)
+    {
+        return true;
+    }
+
+    if (evidence.is_just_missed || (is_its_turn && !evidence.is_hidden &&
+                                    this->isPassedBeneath(position, heading)))
+    {
+        voxel.num_doubts++;
+    }
+    if ((evidence.is_hidden && isStray(voxel)) ||
+        (is_its_turn && isLone(voxel)))
+    {
+        voxel.num_misses++;
+    }
+    return voxel.num_doubts >=
+               std::min<int>(voxel.num_points, kfc_map::MAX_DOUBTS) ||
+           voxel.num_misses >= kfc_map::MAX_MISSES;
+}
+
+/* Adds what a beam says about a point at the given position from the LiDAR. */
+template<typename PointT>
+void KFCMap<PointT>::judge(
+    const Beam& beam,
+    const Vec3f& position,
+    float range,
+    Voxel& voxel,
+    Evidence& evidence) const
+{
+    const float resolution = this->voxel_map.getResolution();
+
+    // --- Does it touch the point? --------------------------------------------
+    const float along = position.dot(beam.direction);
+    const float aside = (position - along * beam.direction).norm();
+    if (aside > this->params.radial_dist_thresh ||
+        aside > this->params.frustum_search_radius * range)
+    {
+        evidence.is_just_missed |=
+            aside <=
+                kfc_map::NEAR_MISS_RATIO * this->params.radial_dist_thresh &&
+            this->isJustMissed(beam, position, along, aside, voxel);
+        return;
+    }
+    // ends there, whatever the surface is
+    if (std::abs(beam.length - along) <= resolution)
+    {
+        evidence.is_hit = true;
+        return;
+    }
+
+    // --- Where does it meet the surface? -------------------------------------
+    // without a surface, the point faces the beam
+    float crossing = along;
+    float incidence = 1.f;
+    this->voxel_map.updateSurface(voxel);
+    if (voxel.surface.isFlat())
+    {
+        const float slope = beam.direction.dot(voxel.surface.normal);
+        incidence = std::abs(slope);
+        if (incidence < kfc_map::MIN_INCIDENCE)
+        {
+            evidence.is_passed_through |=
+                beam.length - along > 2.f * resolution;
+            return;
+        }
+        crossing = position.dot(voxel.surface.normal) / slope;
+        if (std::abs(crossing - along) > 2.f * resolution)
+        {
+            // it goes past the point, and meets the surface elsewhere
+            return;
         }
     }
-
-    // 7. Delete all points which were "collided with" from the map ------------
-    for (auto itr = submap_remove_indices.begin();
-         itr != submap_remove_indices.end();
-         itr++)
+    else if (
+        std::abs(beam.length - along) <=
+        resolution + grazingRatio(beam, voxel.surface) * aside)
     {
-        this->map_octree.deletePoint(*itr, true);
+        return;
     }
 
-    // 8. Add inputs points to map ---------------------------------------------
-    this->map_octree.addPoints(pts, &points_to_add);
+    // --- Where does it end? --------------------------------------------------
+    const float beyond = beam.length - crossing;
+    const float distance = std::abs(beyond) * incidence;
+    if (std::abs(beyond) <= resolution ||
+        distance <= this->params.surface_width * 0.5f)
+    {
+        evidence.is_hit = true;
+    }
+    else if (beyond > 0.f)
+    {
+        evidence.is_passed_through = true;
+    }
+    else if (distance < this->params.replace_depth)
+    {
+        evidence.is_replaced = true;
+    }
+    else
+    {
+        evidence.is_hidden = true;
+    }
+}
 
-    // 9. Ensure map point buffer is dense -------------------------------------
-    this->map_octree.optimizeStorage();
+/* How far before or behind a point a beam can end while both are on the same
+ * surface, for every m that it passes beside the point. For surfaces that aren't
+ * flat, where only the angle is roughly known. */
+template<typename PointT>
+float KFCMap<PointT>::grazingRatio(const Beam& beam, const Surface& surface)
+{
+    if (!std::isfinite(surface.curvature))
+    {
+        return kfc_map::MIN_BEYOND_RATIO;
+    }
+    // the rougher the surface, the less certain its normal
+    const float incidence = std::abs(beam.direction.dot(surface.normal)) -
+                            std::sqrt(surface.curvature);
+    return 1.f / std::max(incidence, kfc_map::MIN_INCIDENCE);
+}
 
-    results.points_deleted =
-        static_cast<uint32_t>(submap_remove_indices.size());
-    return results;
+/* Whether a beam that passes a point this close goes on behind it, and not just
+ * to the surface that the point is on. */
+template<typename PointT>
+bool KFCMap<PointT>::isJustMissed(
+    const Beam& beam,
+    const Vec3f& position,
+    float along,
+    float aside,
+    Voxel& voxel) const
+{
+    const float resolution = this->voxel_map.getResolution();
+    if (voxel.num_neighbors >= kfc_map::MIN_SAFE_NEIGHBORS ||
+        beam.length - along <= resolution + kfc_map::MIN_BEYOND_RATIO * aside)
+    {
+        return false;
+    }
+
+    this->voxel_map.updateSurface(voxel);
+    // infinitely long beams leave every surface but those along them
+    const Vec3f end = beam.direction * std::min(beam.length, 1e3f) - position;
+    return !voxel.surface.isFlat() ||
+           std::abs(end.dot(voxel.surface.normal)) > 1.5f * resolution;
+}
+
+template<typename PointT>
+bool KFCMap<PointT>::isStray(const Voxel& voxel)
+{
+    return voxel.num_points <= kfc_map::MAX_STRAY_POINTS &&
+           voxel.num_neighbors < kfc_map::MIN_SAFE_NEIGHBORS;
+}
+
+template<typename PointT>
+bool KFCMap<PointT>::isLone(const Voxel& voxel)
+{
+    return voxel.num_points <= kfc_map::MAX_LONE_POINTS &&
+           voxel.num_neighbors < kfc_map::MIN_LONE_NEIGHBORS;
+}
+
+template<typename PointT>
+bool KFCMap<PointT>::isPassedBeneath(
+    const Vec3f& position,
+    const BeamIndex::Heading& heading) const
+{
+    if (this->params.ring_spacing <= 0.f)
+    {
+        return false;
+    }
+    const Beam* beam =
+        this->beam_index.findBeneath(heading, this->params.ring_spacing);
+    if (!beam)
+    {
+        return false;
+    }
+
+    // ground that falls away behind an edge is near below the point, and a beam
+    // that only just clears the edge doesn't go far beyond it
+    const float along = position.dot(beam->direction);
+    const float aside = (position - along * beam->direction).norm();
+    return beam->length - along >
+           this->voxel_map.getResolution() + kfc_map::MIN_BEYOND_RATIO * aside;
+}
+
+
+// --- Output ------------------------------------------------------------------
+
+template<typename PointT>
+void KFCMap<PointT>::extractPoints(
+    const Vec3f& min,
+    const Vec3f& max,
+    PointCloudT& output) const
+{
+    std::unique_lock<std::mutex> lock{this->mtx};
+
+    output.points.clear();
+    output.points.reserve(this->voxel_map.countInBox(min, max));
+    this->voxel_map.forEachInBox(
+        min,
+        max,
+        [&](const Voxel& voxel)
+        {
+            const auto position = voxel.point.getArray3fMap();
+            if ((position >= min.array()).all() &&
+                (position <= max.array()).all())
+            {
+                output.points.push_back(voxel.point);
+            }
+        });
+    output.width = output.points.size();
+    output.height = 1;
+    output.is_dense = true;
+}
+
+template<typename PointT>
+void KFCMap<PointT>::extractAll(pcl::PointCloud<pcl::PointNormal>& output)
+{
+    std::unique_lock<std::mutex> lock{this->mtx};
+
+    output.points.clear();
+    output.points.reserve(this->voxel_map.size());
+    const uint32_t interval =
+        1 + static_cast<uint32_t>(this->voxel_map.size()) /
+                kfc_map::MAX_SHOWN_UPDATES;
+    this->voxel_map.forEach(
+        [&](Voxel& voxel)
+        {
+            if (isTurnOf(voxel, this->extract_count, interval))
+            {
+                this->voxel_map.updateSurface(voxel);
+            }
+
+            auto& point = output.points.emplace_back();
+            point.getVector3fMap() = voxel.point.getVector3fMap();
+            point.getNormalVector3fMap() = this->voxel_map.facingNormal(voxel);
+            point.curvature = voxel.surface.curvature;
+        });
+    this->extract_count++;
+    output.width = output.points.size();
+    output.height = 1;
+    output.is_dense = true;
 }
 
 };  // namespace perception

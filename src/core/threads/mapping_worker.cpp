@@ -80,13 +80,15 @@ void MappingWorker::configure(
     float map_crop_horizontal_range,
     float map_crop_vertical_range,
     float map_export_horizontal_range,
-    float map_export_vertical_range)
+    float map_export_vertical_range,
+    double map_cloud_rate)
 {
     this->odom_frame = odom_frame;
     this->map_crop_horizontal_range = map_crop_horizontal_range;
     this->map_crop_vertical_range = map_crop_vertical_range;
     this->map_export_horizontal_range = map_export_horizontal_range;
     this->map_export_vertical_range = map_export_vertical_range;
+    this->map_cloud_rate = map_cloud_rate;
 }
 
 util::ResourcePipeline<MappingResources>& MappingWorker::getInput()
@@ -220,22 +222,14 @@ void MappingWorker::mapping_callback(MappingResources& buff)
     if (this->map_export_horizontal_range > 0. &&
         this->map_export_vertical_range > 0.)
     {
-        PROFILING_NOTIFY2(mapping_kfc_update, mapping_search_local);
+        PROFILING_NOTIFY2(mapping_kfc_update, mapping_export_trav);
 
-        pcl::Indices export_points;
         const Vec3f search_range{
             this->map_export_horizontal_range,
             this->map_export_horizontal_range,
             this->map_export_vertical_range};
         const Vec3f search_min{buff.base_to_odom.pose.vec - search_range};
         const Vec3f search_max{buff.base_to_odom.pose.vec + search_range};
-
-        this->sparse_map.getMap().boxSearch(
-            search_min,
-            search_max,
-            export_points);
-
-        PROFILING_NOTIFY2(mapping_search_local, mapping_export_trav);
 
         if (this->traversibility_resources)
         {
@@ -244,39 +238,18 @@ void MappingWorker::mapping_callback(MappingResources& buff)
             x.bounds_max = search_max;
             x.lidar_to_base = buff.lidar_to_base;
             x.base_to_odom = buff.base_to_odom;
-            util::copySelection(
-                this->sparse_map.getPoints(),
-                export_points,
-                x.points);
+            this->sparse_map.extractPoints(search_min, search_max, x.points);
             x.stamp = util::toFloatSeconds(buff.raw_scan->header.stamp);
             this->traversibility_resources->unlockInputAndNotify(x);
         }
-        else
+        else if (this->hasCloudSubscribers("traversibility_points"))
         {
-            try
-            {
-                thread_local pcl::PointCloud<MappingPointType> trav_points;
-                util::copySelection(
-                    this->sparse_map.getPoints(),
-                    export_points,
-                    trav_points);
-
-                PointCloudMsg trav_points_output;
-                pcl::toROSMsg(trav_points, trav_points_output);
-                trav_points_output.header.stamp =
-                    util::toTimeMsg(buff.raw_scan->header.stamp);
-                trav_points_output.header.frame_id = this->odom_frame;
-                this->pub_map.publish(
-                    "traversibility_points",
-                    trav_points_output);
-            }
-            catch (const std::exception& e)
-            {
-                RCLCPP_INFO(
-                    this->node.get_logger(),
-                    "[MAPPING]: Failed to publish traversibility subcloud -- what():\n\t%s",
-                    e.what());
-            }
+            thread_local pcl::PointCloud<MappingPointType> trav_points;
+            this->sparse_map.extractPoints(search_min, search_max, trav_points);
+            this->publishCloud(
+                "traversibility_points",
+                trav_points,
+                buff.raw_scan->header.stamp);
         }
 
         PROFILING_NOTIFY2(mapping_export_trav, mapping_debpub);
@@ -286,45 +259,7 @@ void MappingWorker::mapping_callback(MappingResources& buff)
         PROFILING_NOTIFY2(mapping_kfc_update, mapping_debpub);
     }
 
-    try
-    {
-        pcl::PointCloud<pcl::PointNormal> output_buff;
-        const auto& map_pts = this->sparse_map.getPoints();
-        const auto& map_norms = this->sparse_map.getMap().pointNormals();
-
-        output_buff.points.resize(map_pts.size());
-        for (size_t i = 0; i < output_buff.size(); i++)
-        {
-            output_buff.points[i].getVector3fMap() =
-                map_pts.points[i].getVector3fMap();
-            output_buff.points[i].getNormalVector3fMap() =
-                map_norms[i].template head<3>();
-            output_buff.points[i].curvature = map_norms[i][4];
-        }
-        output_buff.height = map_pts.height;
-        output_buff.width = map_pts.width;
-        output_buff.is_dense = map_pts.is_dense;
-
-        PointCloudMsg output;
-#if PERCEPTION_PUBLISH_FULL_MAP > 0
-        pcl::toROSMsg(output_buff, output);
-        output.header.stamp = buff.raw_scan->header.stamp;
-        output.header.frame_id = this->odom_frame;
-        this->pub_map.publish("map_cloud", output);
-#endif
-
-        pcl::toROSMsg(*filtered_scan_t, output);
-        output.header.stamp = buff.raw_scan->header.stamp;
-        output.header.frame_id = this->odom_frame;
-        this->pub_map.publish("filtered_scan", output);
-    }
-    catch (const std::exception& e)
-    {
-        RCLCPP_INFO(
-            this->node.get_logger(),
-            "[MAPPING]: Failed to publish mapping debug scans -- what():\n\t%s",
-            e.what());
-    }
+    this->publishClouds(*filtered_scan_t, buff.raw_scan->header.stamp);
 
     this->pub_map.publish<std_msgs::msg::Float64>(
         "metrics/mapping/search_pointset",
@@ -332,11 +267,79 @@ void MappingWorker::mapping_callback(MappingResources& buff)
     this->pub_map.publish<std_msgs::msg::Float64>(
         "metrics/mapping/points_deleted",
         static_cast<double>(results.points_deleted));
+    // named after what the map used to be stored in
     this->pub_map.publish<std_msgs::msg::UInt64>(
         "metrics/mapping/octree_size",
-        this->sparse_map.getMap().octreeSize());
+        this->sparse_map.numBlocks());
 
     PROFILING_NOTIFY(mapping_debpub);
+}
+
+
+void MappingWorker::publishClouds(
+    const pcl::PointCloud<MappingPointType>& filtered_scan,
+    const std_msgs::msg::Header::_stamp_type& stamp)
+{
+#if PERCEPTION_PUBLISH_FULL_MAP > 0
+    // the whole map is a lot to copy for nobody, or for every scan
+    if (this->hasCloudSubscribers("map_cloud") &&
+        this->isMapCloudDue(util::toFloatSeconds(stamp)))
+    {
+        thread_local pcl::PointCloud<pcl::PointNormal> map_cloud;
+        this->sparse_map.extractAll(map_cloud);
+        this->publishCloud("map_cloud", map_cloud, stamp);
+    }
+#endif
+    if (this->hasCloudSubscribers("filtered_scan"))
+    {
+        this->publishCloud("filtered_scan", filtered_scan, stamp);
+    }
+}
+
+template<typename PointT>
+void MappingWorker::publishCloud(
+    const std::string& topic,
+    const pcl::PointCloud<PointT>& cloud,
+    const std_msgs::msg::Header::_stamp_type& stamp)
+{
+    try
+    {
+        PointCloudMsg message;
+        pcl::toROSMsg(cloud, message);
+        message.header.stamp = stamp;
+        message.header.frame_id = this->odom_frame;
+        this->pub_map.publish(topic, message);
+    }
+    catch (const std::exception& e)
+    {
+        RCLCPP_INFO(
+            this->node.get_logger(),
+            "[MAPPING]: Failed to publish %s -- what():\n\t%s",
+            topic.c_str(),
+            e.what());
+    }
+}
+
+bool MappingWorker::isMapCloudDue(double stamp)
+{
+    // scans come at intervals of their own, so this one may be nearer to when
+    // it is due than the next. Recordings that start over go back in time.
+    constexpr double HALF_A_SCAN_S = 0.025;
+    const double elapsed = stamp - this->last_map_cloud_stamp;
+    if (this->map_cloud_rate > 0. && elapsed >= 0. &&
+        elapsed < 1. / this->map_cloud_rate - HALF_A_SCAN_S)
+    {
+        return false;
+    }
+    this->last_map_cloud_stamp = stamp;
+    return true;
+}
+
+/* Also advertises the topic, so that there is something to subscribe to. */
+bool MappingWorker::hasCloudSubscribers(const std::string& topic)
+{
+    const auto publisher = this->pub_map.getPub<PointCloudMsg>(topic);
+    return publisher && publisher->get_subscription_count() > 0;
 }
 
 };  // namespace perception

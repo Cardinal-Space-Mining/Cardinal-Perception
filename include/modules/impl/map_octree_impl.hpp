@@ -586,8 +586,7 @@ void MapOctree<P, C, T>::computePointNormal(size_t idx)
                 neighbors,
                 dists))
         {
-            neighbors.push_back(idx);
-
+            // the point itself is among its neighbors already
             Vec4f plane;
             float curvature;
             pcl::computePointNormal(

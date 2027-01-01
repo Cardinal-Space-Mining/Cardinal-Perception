@@ -133,6 +133,8 @@ public:
     double kfc_frustum_search_radius;
     double kfc_radial_dist_thresh;
     double kfc_surface_width;
+    double kfc_replace_depth;
+    double kfc_ring_spacing;
     double kfc_delete_max_range;
     double kfc_add_max_range;
     double kfc_voxel_size;
@@ -141,6 +143,7 @@ public:
     float map_crop_vertical_range;
     float map_export_horizontal_range;
     float map_export_vertical_range;
+    double map_cloud_rate;
 
     // traversibility
     float trav_norm_estimation_radius;
@@ -294,10 +297,13 @@ std::ostream& operator<<(std::ostream& os, const PerceptionConfig& config)
        << align("Radial Dist Thresh") << config.kfc_radial_dist_thresh
        << " meters\n"
        << align("Surface Width") << config.kfc_surface_width << " meters\n"
+       << align("Replace Depth") << config.kfc_replace_depth << " meters\n"
+       << align("Ring Spacing") << config.kfc_ring_spacing << " radians\n"
        << align("Delete Max Range") << config.kfc_delete_max_range
        << " meters\n"
        << align("Add Max Range") << config.kfc_add_max_range << " meters\n"
-       << align("Voxel Size") << config.kfc_voxel_size << " meters\n";
+       << align("Voxel Size") << config.kfc_voxel_size << " meters\n"
+       << align("Map Cloud Rate") << config.map_cloud_rate << " hz\n";
     // #endif
 
     // #if TRAVERSIBILITY_ENABLED
@@ -586,7 +592,17 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         this,
         "mapping.surface_width",
         config.kfc_surface_width,
-        0.1);
+        0.02);
+    util::declare_param(
+        this,
+        "mapping.replace_depth",
+        config.kfc_replace_depth,
+        0.05);
+    util::declare_param(
+        this,
+        "mapping.ring_spacing",
+        config.kfc_ring_spacing,
+        0.09);
     util::declare_param(
         this,
         "mapping.delete_max_range",
@@ -602,14 +618,26 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         "mapping.voxel_size",
         config.kfc_voxel_size,
         0.05);
+    util::declare_param(
+        this,
+        "mapping.map_cloud_rate",
+        config.map_cloud_rate,
+        5.);
 
+    KFCMap<MappingPointType>::Params map_params;
+    map_params.frustum_search_radius =
+        static_cast<float>(config.kfc_frustum_search_radius);
+    map_params.radial_dist_thresh =
+        static_cast<float>(config.kfc_radial_dist_thresh);
+    map_params.surface_width = static_cast<float>(config.kfc_surface_width);
+    map_params.replace_depth = static_cast<float>(config.kfc_replace_depth);
+    map_params.ring_spacing = static_cast<float>(config.kfc_ring_spacing);
+    map_params.delete_max_range =
+        static_cast<float>(config.kfc_delete_max_range);
+    map_params.add_max_range = static_cast<float>(config.kfc_add_max_range);
     this->mapping_worker.sparse_map.applyParams(
-        config.kfc_frustum_search_radius,
-        config.kfc_radial_dist_thresh,
-        config.kfc_surface_width,
-        config.kfc_delete_max_range,
-        config.kfc_add_max_range,
-        config.kfc_voxel_size);
+        map_params,
+        static_cast<float>(config.kfc_voxel_size));
     // #endif
 
     // --- TRAVERSIBILITY ------------------------------------------------------
@@ -782,7 +810,8 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         config.map_crop_horizontal_range,
         config.map_crop_vertical_range,
         config.map_export_horizontal_range,
-        config.map_export_vertical_range);
+        config.map_export_vertical_range,
+        config.map_cloud_rate);
     this->traversibility_worker.configure(config.odom_frame);
     this->path_planning_worker.configure(
         config.odom_frame,

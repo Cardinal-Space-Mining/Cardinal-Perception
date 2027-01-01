@@ -43,6 +43,7 @@
 
 #include <cmath>
 #include <numbers>
+#include <algorithm>
 
 #include <pcl/features/normal_3d.h>
 
@@ -206,250 +207,232 @@ void TraversibilityGenerator<M, T>::process(
     const Vec3f& map_grav_vec,
     const Vec3f& source_pos)
 {
-    using namespace csm::perception::traversibility;
-
-    pcl::Indices cell_indices_buff, nearest_indices_buff;
-    std::vector<float> dists_sqrd_buff;
-
     this->points.clear();
     this->trav_selection.clear();
     this->ext_trav_selection.clear();
     this->avoid_selection.clear();
 
-    // 1. REGISTER GRID INDICES FOR EACH INPUT POINT
     this->vox_grid.reconfigure(map_min_bound, map_max_bound, this->output_res);
-    this->cell_pt_indices.clear();
-    this->cell_pt_indices.reserve(map_points.size());
-    for (size_t i = 0; i < map_points.size(); i++)
+
+    this->addVoxelPoints(map_points);
+    this->column_index.build(this->vox_grid, this->points);
+    this->selectAvoidPoints(map_grav_vec);
+    this->fillEmptyColumns(source_pos.z());
+
+    this->column_index.build(
+        this->vox_grid,
+        this->points,
+        this->trav_selection);
+    this->spreadAvoidPoints();
+    this->weighTravPoints(map_grav_vec);
+}
+
+/* Adds the mean of the map's points in every voxel that has enough of them. */
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::addVoxelPoints(
+    const MapPointCloud& map_points)
+{
+    using namespace csm::perception::traversibility;
+
+    this->voxel_sums.assign(this->vox_grid.size3(), VoxelSum{});
+    for (const auto& map_point : map_points.points)
     {
-        const auto& pt3 = map_points.points[i];
-        const auto idx =
-            this->vox_grid.getBoundingCellIdx<3>(pt3.getVector3fMap());
-        if (idx >= 0)
+        const Vec3f position = map_point.getVector3fMap();
+        // the bounds may round up to whole voxels
+        if (this->vox_grid.isInBoundingBox(position))
         {
-            cell_pt_indices.emplace_back(
-                static_cast<uint32_t>(idx),
-                static_cast<pcl::index_t>(i));
+            const auto index = static_cast<size_t>(
+                this->vox_grid.template getBoundingCellIdx<3>(position));
+            if (index < this->voxel_sums.size())
+            {
+                VoxelSum& sum = this->voxel_sums[index];
+                sum.position += position;
+                sum.num_points++;
+            }
         }
     }
 
-    // 2. SORT INDICES BY VOXEL INDEX
-    std::sort(
-        this->cell_pt_indices.begin(),
-        this->cell_pt_indices.end(),
-        [](const IndicesPair& a, const IndicesPair& b)
-        { return a.first < b.first; });
-
-    // 3. COMPUTE CENTROID FOR EACH VOXEL AND EXPORT
-    for (size_t i = 0; i < this->cell_pt_indices.size(); i++)
+    for (const VoxelSum& sum : this->voxel_sums)
     {
-        cell_indices_buff.clear();
-        uint32_t curr_cell_idx = this->cell_pt_indices[i].first;
-
-        for (; i < this->cell_pt_indices.size(); i++)
+        if (sum.num_points >= std::max(this->min_vox_cell_points, 1))
         {
-            const auto& pair = this->cell_pt_indices[i];
-            if (pair.first == curr_cell_idx)
-            {
-                cell_indices_buff.push_back(pair.second);
-            }
-            else
-            {
-                i--;
-                break;
-            }
-        }
-
-        Vec4f centroid;
-        if (cell_indices_buff.size() >=
-                static_cast<size_t>(this->min_vox_cell_points) &&
-            pcl::compute3DCentroid(map_points, cell_indices_buff, centroid))
-        {
-            this->points.points.emplace_back().getVector3fMap() =
-                centroid.template head<3>();
-            weight(this->points.points.back()) = NOMINAL_MIN_WEIGHT<TravPointT>;
+            auto& point = this->points.points.emplace_back();
+            point.getVector3fMap() = sum.position / sum.num_points;
+            weight(point) = NOMINAL_MIN_WEIGHT<TravPointT>;
         }
     }
-
     this->points.width = this->points.points.size();
     this->points.height = 1;
+}
 
-    // 4. REBUILD KDTREE
-    this->points_ptr = util::wrapUnmanaged(this->points);
-    this->interp_search_tree.setInputCloud(this->points_ptr);
+/* Sorts out the points with too steep a difference in height around them. */
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::selectAvoidPoints(const Vec3f& map_grav_vec)
+{
+    using namespace csm::perception::traversibility;
 
-    // 5. FILTER NON-TRAV POINTS
     for (size_t i = 0; i < this->points.size(); i++)
     {
-        auto& pt = this->points.points[i];
+        auto& point = this->points.points[i];
 
-        this->interp_search_tree.radiusSearch(
-            pt,
+        Vec3f lowest = point.getVector3fMap();
+        Vec3f highest = lowest;
+        this->column_index.forEachWithin(
+            point.getVector3fMap(),
             this->grad_search_radius,
-            nearest_indices_buff,
-            dists_sqrd_buff);
-
-        Vec3f min, max;
-        min = max = pt.getVector3fMap();
-        for (pcl::index_t idx : nearest_indices_buff)
-        {
-            const auto& pt_ = this->points[idx];
-            if (pt_.z < min.z())
+            [&](pcl::index_t index, float)
             {
-                min = pt_.getVector3fMap();
-            }
-            if (pt_.z > max.z())
-            {
-                max = pt_.getVector3fMap();
-            }
-        }
+                const auto& neighbor = this->points.points[index];
+                if (neighbor.z < lowest.z())
+                {
+                    lowest = neighbor.getVector3fMap();
+                }
+                if (neighbor.z > highest.z())
+                {
+                    highest = neighbor.getVector3fMap();
+                }
+            });
 
-        if (max.z() - min.z() >= this->min_grad_diff &&
-            std::abs((max - min).normalized().dot(map_grav_vec)) >
+        if (highest.z() - lowest.z() >= this->min_grad_diff &&
+            std::abs((highest - lowest).normalized().dot(map_grav_vec)) >
                 this->non_trav_grad_thresh)
         {
-            weight(pt) = OBSTACLE_MARKER_VAL<TravPointT>;
-            this->avoid_selection.push_back(i);
+            weight(point) = OBSTACLE_MARKER_VAL<TravPointT>;
+            this->avoid_selection.push_back(static_cast<pcl::index_t>(i));
         }
         else
         {
-            this->trav_selection.push_back(i);
+            this->trav_selection.push_back(static_cast<pcl::index_t>(i));
         }
     }
+}
 
-    // 6. TRAVERSE 2D GRID AND FIND EMPTY CELLS
-    this->interp_index_map.clear();
-    this->vox_grid.initBuffer2(this->interp_index_map, 0);
+/* Adds a point to every column of the grid that has none, as high as the nearest
+ * points are on average.
+ * @param source_height Where to look for them from. */
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::fillEmptyColumns(float source_height)
+{
+    using namespace csm::perception::traversibility;
 
-    size_t n_interp_cells = this->vox_grid.size2();
-    for (const auto& pt3 : this->points)
+    this->column_is_used.assign(this->vox_grid.size2(), false);
+    for (const auto& point : this->points)
     {
-        auto& v = this->vox_grid.getCell(
-            this->interp_index_map,
-            Vec2f{pt3.getVector3fMap().template head<2>()});
-
-        if (!v)
+        const auto index =
+            static_cast<size_t>(this->vox_grid.template getBoundingCellIdx<2>(
+                Vec2f{point.getVector3fMap().template head<2>()}));
+        if (index < this->column_is_used.size())
         {
-            n_interp_cells--;
-            v--;
+            this->column_is_used[index] = true;
         }
     }
 
-    // 7. ITERATE EMPTY CELLS AND FILL VIA INTERPOLATION
-    // (iterate flattened cell indices directly so that positions always match
-    // the buffer layout -- accumulating float steps can desync the two)
-    TravPointT center_pt{0.f, 0.f, source_pos.z()};
-    for (size_t cell_i = 0; cell_i < this->interp_index_map.size(); cell_i++)
+    std::vector<typename ColumnIndexT::Nearest> nearest;
+    for (size_t i = 0; i < this->column_is_used.size(); i++)
     {
-        if (this->interp_index_map[cell_i])
+        if (this->column_is_used[i])
         {
             continue;
         }
 
-        const Vec2f cell_center = this->vox_grid.getCellCenter2(
-            this->vox_grid.expandIdx3(static_cast<int32_t>(cell_i))
-                .template head<2>());
-        center_pt.x = cell_center.x();
-        center_pt.y = cell_center.y();
+        Vec3f center;
+        center << this->vox_grid.getCellCenter2(
+            this->vox_grid.expandIdx3(static_cast<int32_t>(i))
+                .template head<2>()),
+            source_height;
+        this->column_index.findNearest(
+            center,
+            static_cast<size_t>(std::max(this->interp_sample_count, 0)),
+            nearest);
 
-        if (this->interp_search_tree.nearestKSearch(
-                center_pt,
-                this->interp_sample_count,
-                nearest_indices_buff,
-                dists_sqrd_buff))
+        float sum_z = 0.f;
+        size_t num_samples = 0;
+        for (const auto& each : nearest)
         {
-            float sum_z = 0.f;
-            size_t samples = 0;
-            for (pcl::index_t idx : nearest_indices_buff)
+            if (!isObstacle(this->points.points[each.index]))
             {
-                if (isObstacle(this->points.points[idx]))
-                {
-                    continue;
-                }
-
-                sum_z += this->points.points[idx].z;
-                samples++;
-            }
-
-            if (samples)
-            {
-                this->trav_selection.push_back(this->points.points.size());
-                auto& interp_pt = this->points.points.emplace_back();
-
-                interp_pt.x = center_pt.x;
-                interp_pt.y = center_pt.y;
-                interp_pt.z = sum_z / samples;
-                weight(interp_pt) = NOMINAL_MIN_WEIGHT<TravPointT>;
+                sum_z += this->points.points[each.index].z;
+                num_samples++;
             }
         }
+        if (num_samples > 0)
+        {
+            this->trav_selection.push_back(
+                static_cast<pcl::index_t>(this->points.points.size()));
+            auto& point = this->points.points.emplace_back();
+            point.x = center.x();
+            point.y = center.y();
+            point.z = sum_z / num_samples;
+            weight(point) = NOMINAL_MIN_WEIGHT<TravPointT>;
+        }
     }
-
     this->points.width = this->points.points.size();
     this->points.height = 1;
+}
 
-    // 8. REBUILD TRAV KDTREE
-    this->trav_search_tree.setInputCloud(
-        this->points_ptr,
-        util::wrapUnmanaged(this->trav_selection));
+/* Marks the traversible points near those to avoid, the more the nearer. */
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::spreadAvoidPoints()
+{
+    using namespace csm::perception::traversibility;
 
-    // 9. LOOP AVOID POINTS, APPLY SPREAD RADIUS
-    for (pcl::index_t avoid_i : this->avoid_selection)
+    for (const pcl::index_t avoid_index : this->avoid_selection)
     {
-        this->trav_search_tree.radiusSearch(
-            this->points.points[avoid_i],
+        this->column_index.forEachWithin(
+            this->points.points[avoid_index].getVector3fMap(),
             this->avoidance_radius,
-            nearest_indices_buff,
-            dists_sqrd_buff);
-
-        for (size_t i = 0; i < nearest_indices_buff.size(); i++)
-        {
-            const auto idx = nearest_indices_buff[i];
-            const auto w = extendedWeight<TravPointT>(
-                1.f - (dists_sqrd_buff[i] / this->avoid_radius_sqrd));
-            if (w > weight(this->points.points[idx]))
+            [&](pcl::index_t index, float square_distance)
             {
-                weight(this->points.points[idx]) = w;
-            }
-        }
+                const auto spread_weight = extendedWeight<TravPointT>(
+                    1.f - (square_distance / this->avoid_radius_sqrd));
+                if (spread_weight > weight(this->points.points[index]))
+                {
+                    weight(this->points.points[index]) = spread_weight;
+                }
+            });
     }
+}
 
-    // 10. REINDEX TRAV SELECTION AND COMPUTE NORMALS
+/* Moves the points marked by spreadAvoidPoints() out of the selection, and gives
+ * the others a weight by how rough and how steep it is around them. */
+template<typename M, typename T>
+void TraversibilityGenerator<M, T>::weighTravPoints(const Vec3f& map_grav_vec)
+{
+    using namespace csm::perception::traversibility;
+
+    pcl::Indices neighbors;
     for (size_t i = 0; i < this->trav_selection.size(); i++)
     {
-        const auto& pt_idx = this->trav_selection[i];
-        auto& pt = this->points.points[pt_idx];
+        const pcl::index_t index = this->trav_selection[i];
+        auto& point = this->points.points[index];
 
-        if (isExtended(pt))
+        if (isExtended(point))
         {
-            this->ext_trav_selection.push_back(pt_idx);
+            this->ext_trav_selection.push_back(index);
             this->trav_selection[i] = this->trav_selection.back();
             this->trav_selection.pop_back();
             i--;
+            continue;
         }
-        else
-        {
-            this->trav_search_tree.radiusSearch(
-                pt,
-                this->normal_estimation_radius,
-                nearest_indices_buff,
-                dists_sqrd_buff);
 
-            Vec4f plane;
-            float curvature;
-            pcl::computePointNormal(
-                this->points,
-                nearest_indices_buff,
-                plane,
-                curvature);
+        neighbors.clear();
+        this->column_index.forEachWithin(
+            point.getVector3fMap(),
+            this->normal_estimation_radius,
+            [&](pcl::index_t neighbor, float)
+            { neighbors.push_back(neighbor); });
 
-            // normals are not oriented, so use the absolute alignment
-            const float grav_align =
-                std::abs(map_grav_vec.dot(plane.template head<3>()));
-            const float w = (curvature * this->trav_score_curvature_weight) +
-                            (1.f - grav_align) * this->trav_score_grad_weight;
+        Vec4f plane;
+        float curvature;
+        pcl::computePointNormal(this->points, neighbors, plane, curvature);
 
-            weight(pt) = nominalWeight<TravPointT>(std::min(1.f, w));
-        }
+        // normals are not oriented, so use the absolute alignment
+        const float grav_align =
+            std::abs(map_grav_vec.dot(plane.template head<3>()));
+        const float w = (curvature * this->trav_score_curvature_weight) +
+                        (1.f - grav_align) * this->trav_score_grad_weight;
+
+        weight(point) = nominalWeight<TravPointT>(std::min(1.f, w));
     }
 }
 

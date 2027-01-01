@@ -170,19 +170,27 @@ _Config block:_ `perception`
          * `outlier_rejection_thresh` (Float) : **RANSAC outlier rejection threshold**
            - Default: `0.05`
 
-* `mapping` : **KFC-Map configuration**
-   * `frustum_search_radius` (Float) : **Frustum search radius**
-     - Default: `0.009`
-   * `radial_distance_thresh` (Float) : **Radial distance threshold**
+* `mapping` : **KFC-Map configuration** (see [architecture.md](architecture.md#terrain-mapping))
+   * `crop_horizontal_range`, `crop_vertical_range` (Float) : **How far from the robot the map reaches (m), sideways and up and down.** The map is not cropped if either is `0`.
+     - Default: `0.0`
+   * `frustum_search_radius` (Float) : **How far from a beam map points still collide with it (rad).** Half the angle between two beams of a ring is a good value.
      - Default: `0.01`
-   * `delete_delta_coeff` (Float) : **Coefficient for deleting map points**
-     - Default: `0.03`
-   * `delete_max_range` (Float) : **Maximum range for deleting map points**
+   * `radial_distance_thresh` (Float) : **The same as a distance (m).** The lesser of the two applies.
+     - Default: `0.01`
+   * `surface_width` (Float) : **How thick a surface is (m), with the noise of the sensor and the odometry.** A beam that ends within half of it is on the surface.
+     - Default: `0.02`
+   * `replace_depth` (Float) : **How far behind a new surface the old one is removed (m).** Points further behind are out of sight, and stay.
+     - Default: `0.05`
+   * `ring_spacing` (Float) : **Largest angle between two rings of the LiDAR (rad).** Points in the air are removed if the next ring below passes underneath them. `0` turns this off.
+     - Default: `0.09`
+   * `delete_max_range` (Float) : **Maximum range for removing map points (m)**
      - Default: `4.0`
-   * `add_max_range` (Float) : **Maximum range for adding map points**
+   * `add_max_range` (Float) : **Maximum range for adding map points (m)**
      - Default: `4.0`
-   * `voxel_size` (Float) : **Voxel size for map processing**
-     - Default: `0.08`
+   * `voxel_size` (Float) : **Size of the map's voxels, which hold one point each (m)**
+     - Default: `0.05`
+   * `map_cloud_rate` (Float) : **How often `map_cloud` is published (Hz), if anything subscribes to it.** It is the whole map and only there to be looked at: with every scan, a large one keeps the mapping thread busier than the mapping does. `0` publishes it with every scan.
+     - Default: `5.0`
 
 * `fiducial_detection` : **Fiducial detection configuration**
    * `max_range` (Float) : **Maximum range for fiducial detection**
