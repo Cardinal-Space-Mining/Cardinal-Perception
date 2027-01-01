@@ -82,9 +82,7 @@ enum
     // mask for previous 3 values, which are all mutually exclusive
     LFD_SEG_OPTIONS_MASK = 3,
     // immediately use ground sample to build 3rd plane (if available) rather than using it as a last-resort
-    LFD_PREFER_USE_GROUND_SAMPLE = 4,
-    // the pose stands upright by the provided up-vector instead of following the reflective planes, which people place by hand
-    LFD_LEVEL_WITH_UP_VECTOR = 8
+    LFD_PREFER_USE_GROUND_SAMPLE = 4
 };
 
 /** Containerized detection of fiducials comprised of orthogonal 
@@ -150,13 +148,19 @@ public:
      * @param local_grav An estimate normal vector for the ground
      *      (ie. gravity vector). This is optional, but significantly
      *      increases detection reliability when provided.
+     * @param level_with_up_vec Whether the up vector is the pose's z axis, which
+     *      it then has to be exact for. The two reflective planes only give the
+     *      heading (both count the same) and the position, where they meet at
+     *      ground level. Otherwise the pose is as tilted as the planes, which
+     *      people place by hand.
      * @return A status struct which encodes success or what failure
      *      was encountered (can be cast to bool to check success). */
     DetectionStatus calculatePose(
         util::geom::Pose3f& pose,
         const PointCloudT& local_cloud,
         const Vec3f* up_vec = nullptr,
-        const Vec3f* ground_sample = nullptr);
+        const Vec3f* ground_sample = nullptr,
+        bool level_with_up_vec = false);
 
     size_t calculateReflectiveCentroid(Vec3f& centroid, float& variance);
 
@@ -169,10 +173,7 @@ public:
      *      to seed other plane detections using non-reflective points.
      * 
      * > LFD_PREFER_USE_GROUND_SAMPLE - If set, ground samples are immediately used
-     *      rather than acting as a last-resort solution.
-     * > LFD_LEVEL_WITH_UP_VECTOR - If set and an up vector is provided, it is the
-     *      pose's z axis. The two reflective planes only give the heading (both
-     *      count the same) and the position, where they meet at ground level. */
+     *      rather than acting as a last-resort solution. */
     void configDetector(uint32_t config);
 
     /* NOTE: For all linear (distance) parameters, use the same units that
@@ -240,11 +241,10 @@ public:
 protected:
     uint32_t estimatorConfig() const;
     bool preferUseGroundSamples() const;
-    bool levelWithUpVector() const;
 
     /* Pose from the segmented planes alone */
     void estimatePlanesPose(util::geom::Pose3f& pose);
-    /* Upright pose, see LFD_LEVEL_WITH_UP_VECTOR */
+    /* Upright pose, see calculatePose()'s level_with_up_vec */
     void estimateLevelPose(util::geom::Pose3f& pose, const Vec3f& up) const;
 
     size_t segmentPlanes(

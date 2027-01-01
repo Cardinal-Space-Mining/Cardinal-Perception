@@ -42,6 +42,7 @@
 #include <mutex>
 #include <atomic>
 #include <string>
+#include <optional>
 #include <string_view>
 
 #include <geometry_msgs/msg/pose_stamped.hpp>
@@ -52,8 +53,7 @@
 #include <csm_utils/geometry.hpp>
 #include <csm_utils/time_cvt.hpp>
 
-#include "pose_average.hpp"
-#include "trajectory_filter.hpp"
+#include "global_alignment.hpp"
 
 
 #ifndef TRANSFORM_SYNC_PRINT_DEBUG
@@ -71,9 +71,8 @@ namespace perception
  *  measurement thread. It is also assumed that the odometry thread "seeds"
  *  all measurement instances.
  *
- *  The map to odom transform is the average of all measurements that the
- *  trajectory filter accepted. It isn't published until enough of them agree,
- *  so whoever waits for it gets a settled one. */
+ *  The map to odom transform comes from GlobalAlignment. It isn't published
+ *  until that has a result, so whoever waits for it gets a settled one. */
 template<typename Pose3_T = util::geom::Pose3d>
 class TransformSynchronizer
 {
@@ -89,7 +88,7 @@ class TransformSynchronizer
     using Pose3 = Pose3_T;
     using PoseTf3 = PoseTf3_<typename Pose3::Scalar_T>;
 
-    using TrajectoryFilterT = csm::perception::TrajectoryFilter<Pose3>;
+    using GlobalAlignmentT = csm::perception::GlobalAlignment<Pose3>;
 
 public:
     using SyncToken = uint32_t;
@@ -125,10 +124,8 @@ public:
      * The current map to odom transform stays until the new one has settled. */
     void restartMeasurements();
 
-    TrajectoryFilterT& getFilter();
-    const TrajectoryFilterT& getFilter() const;
-    /* The pose of the map in odometry's frame. */
-    PoseAverage& getAverage();
+    GlobalAlignmentT& getAlignment();
+    const GlobalAlignmentT& getAlignment() const;
 
     PoseTf3 getOdomTf() const;
     PoseTf3 getMapTf() const;
@@ -141,8 +138,7 @@ public:
 protected:
     tf2_ros::TransformBroadcaster& tf_broadcaster;
     tf2_ros::Buffer* tf_buffer{nullptr};
-    TrajectoryFilterT trajectory_filter;
-    PoseAverage map_average;
+    GlobalAlignmentT alignment;
 
     std::string map_frame;
     std::string odom_frame;
@@ -160,8 +156,6 @@ protected:
     PoseTf3 map_tf;
     double odom_stamp{0.};
     double map_stamp{0.};
-    double newest_averaged_stamp{0.};
-    bool has_map{false};
 
 private:
     bool resolveOdomSucceeded() const;
@@ -275,11 +269,11 @@ void TransformSynchronizer<P>::endOdometryIterationSuccess(
         this->odom_tf << tf;
         this->odom_stamp = ts;
     }
-    this->trajectory_filter.addOdom(this->odom_tf.pose, this->odom_stamp);
+    this->alignment.addOdometry(this->odom_tf.pose, this->odom_stamp);
 
     if (this->resolveOdomHasPriority())
     {
-        if (this->trajectory_filter.getStatus().last_filter_status)
+        if (this->alignment.isAccepting())
         {
             this->updateMap();
             this->publishMap();
@@ -289,8 +283,8 @@ void TransformSynchronizer<P>::endOdometryIterationSuccess(
 
 #if TRANSFORM_SYNC_PRINT_DEBUG
     std::cout << "[TFSYNC]: END ODOMETRY SUCCESS (" << this->odom_beg_counter
-              << ") <PRIO: " << this->resolveOdomHasPriority() << ", FLTR: "
-              << this->trajectory_filter.getStatus().last_filter_status << ">"
+              << ") <PRIO: " << this->resolveOdomHasPriority()
+              << ", FLTR: " << this->alignment.isAccepting() << ">"
               << std::endl;
 #endif
 }
@@ -302,8 +296,7 @@ void TransformSynchronizer<P>::endOdometryIterationFailure()
 
     this->odom_end_counter = 0;
 
-    if (this->resolveOdomHasPriority() &&
-        this->trajectory_filter.getStatus().last_filter_status)
+    if (this->resolveOdomHasPriority() && this->alignment.isAccepting())
     {
         this->updateMap();
         this->publishMap();
@@ -311,8 +304,8 @@ void TransformSynchronizer<P>::endOdometryIterationFailure()
 
 #if TRANSFORM_SYNC_PRINT_DEBUG
     std::cout << "[TFSYNC]: END ODOMETRY FAILURE (" << this->odom_beg_counter
-              << ") <PRIO: " << this->resolveOdomHasPriority() << ", FLTR: "
-              << this->trajectory_filter.getStatus().last_filter_status << ">"
+              << ") <PRIO: " << this->resolveOdomHasPriority()
+              << ", FLTR: " << this->alignment.isAccepting() << ">"
               << std::endl;
 #endif
 }
@@ -342,10 +335,9 @@ void TransformSynchronizer<P>::endMeasurementIterationSuccess(
     std::unique_lock lock{this->mtx};
 
     this->meas_end_counter = this->meas_beg_counter;
-    this->trajectory_filter.addAbsolute(tf, ts);
+    this->alignment.addMeasurement(tf, ts);
 
-    const bool filter_success =
-        this->trajectory_filter.getStatus().last_filter_status;
+    const bool filter_success = this->alignment.isAccepting();
     if (filter_success)
     {
         this->updateMap();
@@ -396,30 +388,22 @@ void TransformSynchronizer<P>::restartMeasurements()
 {
     std::unique_lock lock{this->mtx};
 
-    this->map_average.reset();
-    // Leaves out what is still in the trajectory filter's window
-    this->newest_averaged_stamp = this->odom_stamp;
+    this->alignment.restart(this->odom_stamp);
 }
 
 
 template<typename P>
-PoseAverage& TransformSynchronizer<P>::getAverage()
+TransformSynchronizer<P>::GlobalAlignmentT&
+    TransformSynchronizer<P>::getAlignment()
 {
-    return this->map_average;
+    return this->alignment;
 }
 
 template<typename P>
-TransformSynchronizer<P>::TrajectoryFilterT&
-    TransformSynchronizer<P>::getFilter()
+const TransformSynchronizer<P>::GlobalAlignmentT&
+    TransformSynchronizer<P>::getAlignment() const
 {
-    return this->trajectory_filter;
-}
-
-template<typename P>
-const TransformSynchronizer<P>::TrajectoryFilterT&
-    TransformSynchronizer<P>::getFilter() const
-{
-    return this->trajectory_filter;
+    return this->alignment;
 }
 
 
@@ -520,39 +504,19 @@ template<typename P>
 void TransformSynchronizer<P>::updateMap()
 {
     using namespace util::geom::cvt::ops;
-    using namespace util::tsq;
 
-    const auto new_meas =
-        this->trajectory_filter.getTrajectory(this->newest_averaged_stamp);
-    if (new_meas.empty())
+    const std::optional<AlignmentResult>& result = this->alignment.getResult();
+    if (!result)
     {
         return;
     }
 
-    for (const auto& meas : new_meas)
-    {
-        typename PoseTf3::Tf_T absolute_tf, match_tf;
-        absolute_tf << value(meas).absolute;
-        match_tf << value(meas).odometry;
+    std::unique_lock lock{this->tf_mtx};
 
-        // Averaged as the map's pose in odometry's frame: its position is that
-        // of the fiducial, so an error in rotation doesn't move it, however far
-        // away odometry's origin is
-        this->map_average.add(
-            (match_tf * absolute_tf.inverse()).template cast<double>());
-    }
-    this->newest_averaged_stamp = tstamp(new_meas.back());
-
-    if (const auto map_to_odom = this->map_average.result())
-    {
-        std::unique_lock lock{this->tf_mtx};
-
-        this->map_tf.tf =
-            map_to_odom->inverse().template cast<typename Pose3::Scalar_T>();
-        this->map_tf.pose << this->map_tf.tf;
-        this->map_stamp = this->newest_averaged_stamp;
-        this->has_map = true;
-    }
+    this->map_tf.tf =
+        result->odom_in_map.template cast<typename Pose3::Scalar_T>();
+    this->map_tf.pose << this->map_tf.tf;
+    this->map_stamp = result->stamp;
 }
 
 template<typename P>
@@ -560,7 +524,7 @@ void TransformSynchronizer<P>::publishMap()
 {
     using namespace util::geom::cvt::ops;
 
-    if (!this->has_map)
+    if (!this->alignment.getResult())
     {
         return;
     }
