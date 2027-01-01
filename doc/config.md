@@ -48,20 +48,30 @@ _Config block:_ `perception`
    * `max` (Float Array) : **Maximum corner coordinates**
      - Default: `[0.735, 0.6, 0.959]` (Specific to LANCE-1)
 
-* `trajectory_filter` : **Trajectory filter configutation**
-   * `sampling_window_s` (Float) : **Time window in seconds for filtering**
-     - Default: `0.6`
-   * `min_filter_window_s` (Float) : **Minimum time window in seconds for filtering**
-     - Default: `0.4`
-   * `thresh` : **Thresholds for filtering**
-     * `avg_linear_error` (Float) : **Average linear error threshold**
-       - Default: `0.13`
-     * `avg_angular_error` (Float) : **Average angular error threshold**
-       - Default: `0.09`
-     * `max_linear_deviation` (Float) : **Maximum linear deviation threshold**
-       - Default: `0.04`
-     * `max_angular_deviation` (Float) : **Maximum angular deviation threshold**
-       - Default: `0.04`
+* `global_alignment` : **How the map to odom transform follows from the fiducial detections.** A detection has to pass the odometry check, and the transform is the average of those that did. Switching global alignment on starts a new average; until that has settled, the previous transform stays.
+   * `odometry_check` : **Detections count only while the robot pose that they give moves like odometry does.** For each detection in a time window, its movement since the one before is compared with odometry's; the thresholds are for the differences between the two
+     * `sampling_window_s` (Float) : **How long detections and odometry are kept for the comparison, in seconds**
+       - Default: `0.6`
+     * `min_filter_window_s` (Float) : **How many seconds of detections it takes before any is accepted**
+       - Default: `0.4`
+     * `thresh` : **Detections are accepted while all of these hold**
+       * `avg_linear_error` (Float) : **Largest mean difference in position (m)**
+         - Default: `0.01`
+       * `avg_angular_error` (Float) : **Largest mean difference in rotation (rad)**
+         - Default: `0.02`
+       * `max_linear_deviation` (Float) : **Largest standard deviation of the differences in position (m)**
+         - Default: `0.01`
+       * `max_angular_deviation` (Float) : **Largest standard deviation of the differences in rotation (rad)**
+         - Default: `0.02`
+   * `average` : **The transform is the mean of the accepted detections that agree with the middle one.** It isn't published before enough of them, and more than half, do
+     * `min_measurements` (Integer) : **How many detections have to agree**
+       - Default: `10`
+     * `max_measurements` (Integer) : **How many detections are kept, the newest ones.** Fewer follow odometry's drift more closely, more are less noisy. The LiDAR gives up to 20 per second. Computing time grows with the square of this
+       - Default: `100`
+     * `max_linear_deviation` (Float) : **How far from the middle one a detection may be to agree (m)**
+       - Default: `0.05`
+     * `max_angular_deviation` (Float) : **How far from the middle one a detection may be turned to agree (rad)**
+       - Default: `0.05`
 
 * `dlo` : **Odometry configuration - for advanced settings reference DLO**
    * `use_timestamps_as_init` (Boolean) : **Use timestamps for initial alignment**
@@ -207,6 +217,14 @@ _Config block:_ `perception`
      - Default: `100`
    * `minimum_segmented_points` (Integer) : **Minimum number of segmented points for fiducial detection**
      - Default: `15`
+   * `level_with_gravity` (Boolean) : **Take the map's roll and pitch from the IMU, and only heading and position from the reflectors.** People place those by hand, so they lean. Needs an accelerometer without an offset, 0.17 m/s² tilt the map by 1°: the driver has to take it out (multiscan_driver's `imu.accelerometer.correct`). If `false`, or while there is no IMU data, the map is as tilted as the reflectors.
+     - Default: `true`
+   * `gravity_window_s` (Float) : **How many seconds of acceleration are averaged for that.** The robot may move and turn meanwhile; quiet moments count more.
+     - Default: `5.0`
+   * `imu_timeout_s` (Float) : **Without an IMU sample for this long, the map is leveled by the reflectors instead, with a warning.** Whenever that changes, a new average is started, and the previous transform stays until it has settled
+     - Default: `0.5`
+   * `max_boards_lean` (Float) : **Detections whose reflectors lean by more than this are ignored, with a warning (rad).** The lean of each detection is published on `metrics/fiducial/boards_lean`.
+     - Default: `0.26`
 
 * `traversibility` : **Traversibility analysis configuration**
    * `chunk_horizontal_range` (Float) : **Horizontal range for traversibility analysis**

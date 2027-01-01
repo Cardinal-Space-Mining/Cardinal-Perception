@@ -104,6 +104,8 @@ public:
 
         void setErrorFrom(const MeasPair& prev);
     };
+    using StampedMeasPair = TStamped_<MeasPair>;
+
     /* All internal filter states from the last iteration */
     struct FilterMetrics
     {
@@ -171,6 +173,11 @@ public:
     /* Obtain the last pair of filtered measurements */
     void getFiltered(TStamped_<MeasPair>& out) const;
 
+    /* Obtain all pairs of measurements in the filter's window that are newer
+     * than the provided stamp, oldest first. Whether the filter accepts them is
+     * in its status. */
+    std::vector<StampedMeasPair> getTrajectory(double after) const;
+
     /* Get a const reference to the internal filter status */
     const FilterMetrics& getStatus() const;
 
@@ -187,7 +194,7 @@ private:
     // active trajectory queue
     std::deque<TStamped_<MeasPair>> trajectory;
 
-    std::mutex mtx;
+    mutable std::mutex mtx;
     mutable std::mutex result_mtx;
 
     MeasPair last_filtered_meas;
@@ -225,8 +232,8 @@ TrajectoryFilter<P>::TrajectoryFilter(const TrajectoryFilter& ref) :
     filter_window_s{ref.filter_window_s},
     max_avg_linear_err{ref.max_avg_linear_err},
     max_avg_angular_err{ref.max_avg_angular_err},
-    max_linear_err_stddev{max_linear_err_stddev},
-    max_angular_err_stddev{max_angular_err_stddev}
+    max_linear_err_stddev{ref.max_linear_err_stddev},
+    max_angular_err_stddev{ref.max_angular_err_stddev}
 {
 }
 
@@ -337,6 +344,25 @@ void TrajectoryFilter<P>::getFiltered(TStamped_<MeasPair>& out) const
 
     out.first = this->last_filtered_stamp;
     out.second = this->last_filtered_meas;
+}
+
+
+template<typename P>
+std::vector<typename TrajectoryFilter<P>::StampedMeasPair>
+    TrajectoryFilter<P>::getTrajectory(double after) const
+{
+    std::unique_lock lock{this->mtx};
+
+    std::vector<StampedMeasPair> pairs;
+    for (auto it = this->trajectory.rbegin(); it != this->trajectory.rend();
+         ++it)
+    {
+        if (util::tsq::tstamp(*it) > after)
+        {
+            pairs.push_back(*it);
+        }
+    }
+    return pairs;
 }
 
 

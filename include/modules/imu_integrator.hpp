@@ -39,6 +39,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <mutex>
 #include <atomic>
 
@@ -91,6 +92,17 @@ public:
         TimeFloatT dt,
         FloatT* stddev = nullptr,
         FloatT* dr = nullptr) const;
+    /* The direction of up in the sampled frame at the provided time: the mean
+     * acceleration of the last window_s seconds, with each sample turned to
+     * that time. So unlike estimateGravity(), this also works while the robot
+     * moves and turns. The less the samples shake, the more they count, which
+     * helps if the robot has just started. Zero if the newest sample is more
+     * than timeout_s older than the provided time. Samples before a gap of that
+     * length aren't used. */
+    Vec3 estimateUp(
+        TimeFloatT stamp,
+        TimeFloatT window_s,
+        TimeFloatT timeout_s) const;
     Quat getDelta(TimeFloatT start, TimeFloatT end) const;
 
     inline bool hasSamples() const { return !this->raw_buffer.empty(); }
@@ -286,6 +298,101 @@ typename ImuIntegrator<F>::Vec3 ImuIntegrator<F>::estimateGravity(
     }
 
     return (avg += this->accelBias());
+}
+
+template<typename F>
+typename ImuIntegrator<F>::Vec3 ImuIntegrator<F>::estimateUp(
+    TimeFloatT stamp,
+    TimeFloatT window_s,
+    TimeFloatT timeout_s) const
+{
+    std::unique_lock imu_lock{this->mtx};
+
+    // orientation samples line up with the raw ones, unless the source stopped
+    // providing them
+    const bool has_orientations =
+        this->use_orientation &&
+        this->orient_buffer.size() == this->raw_buffer.size();
+
+    // Samples count by groups of GROUP_SIZE (0.1 s for the multiScan). One
+    // weighs 1 / (QUIET^2 + its variance): standing still shakes by 0.02 m/s^2,
+    // driving by 3.
+    constexpr size_t GROUP_SIZE = 10;
+    constexpr FloatT QUIET = 0.3;
+
+    Vec3 weighted_sum = Vec3::Zero();
+    Vec3 group_sum = Vec3::Zero();
+    FloatT group_square_sum = 0;
+    size_t group_size = 0;
+    const auto addGroup = [&]()
+    {
+        const Vec3 mean = group_sum / group_size;
+        const FloatT variance = std::max<FloatT>(
+            group_square_sum / group_size - mean.squaredNorm(),
+            0);
+        weighted_sum += mean / (QUIET * QUIET + variance);
+        group_sum.setZero();
+        group_square_sum = 0;
+        group_size = 0;
+    };
+
+    Quat turn = Quat::Identity();  // from the sample's frame to the newest's
+    size_t newest = this->raw_buffer.size();
+    TimeFloatT next_stamp = stamp;  // of the sample after this one
+    for (size_t i = 0; i < this->raw_buffer.size(); i++)
+    {
+        const TimeFloatT sample_stamp = this->raw_buffer[i].first;
+        const ImuMeas& sample = this->raw_buffer[i].second;
+        if (sample_stamp > stamp)
+        {
+            continue;
+        }
+        if (sample_stamp < stamp - window_s ||
+            sample_stamp < next_stamp - timeout_s)
+        {
+            break;
+        }
+
+        if (newest == this->raw_buffer.size())
+        {
+            newest = i;
+        }
+        else if (has_orientations)
+        {
+            turn = this->orient_buffer[newest].second.inverse() *
+                   this->orient_buffer[i].second;
+        }
+        else
+        {
+            const ImuMeas& next = this->raw_buffer[i - 1].second;
+            const Vec3 theta =
+                (sample.ang_vel + next.ang_vel) *
+                static_cast<FloatT>((next_stamp - sample_stamp) * 0.5);
+            const FloatT angle = theta.norm();
+            if (angle > 1e-8)
+            {
+                turn = turn *
+                       Quat{Eigen::AngleAxis<FloatT>(-angle, theta / angle)};
+            }
+        }
+
+        const Vec3 accel =
+            turn * (sample.lin_accel + this->calib_bias.lin_accel);
+        group_sum += accel;
+        group_square_sum += accel.squaredNorm();
+        if (++group_size == GROUP_SIZE)
+        {
+            addGroup();
+        }
+        next_stamp = sample_stamp;
+    }
+    // a few samples left over say little about how much they shake
+    if (weighted_sum.isZero() && group_size > 0)
+    {
+        addGroup();
+    }
+
+    return weighted_sum.stableNormalized();
 }
 
 template<typename F>

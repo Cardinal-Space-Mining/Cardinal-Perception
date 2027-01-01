@@ -40,6 +40,7 @@
 #include "localization_worker.hpp"
 
 #include <memory>
+#include <numbers>
 #include <sstream>
 
 #include <Eigen/Core>
@@ -48,6 +49,7 @@
 
 #include <pcl_conversions/pcl_conversions.h>
 
+#include <std_msgs/msg/float64.hpp>
 #include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
@@ -148,6 +150,10 @@ void LocalizationWorker::accept(const TagsTransformMsg::ConstSharedPtr& msg)
 
 bool LocalizationWorker::setGlobalAlignmentEnabled(bool enable)
 {
+    if (enable && !this->global_alignment_enabled)
+    {
+        this->transform_sync.restartMeasurements();
+    }
     return (this->global_alignment_enabled = enable);
 }
 
@@ -378,7 +384,8 @@ void LocalizationWorker::scan_callback(
 
     // Publish filtering debug
 #if PERCEPTION_PUBLISH_TRJF_DEBUG > 0
-    const auto& filter_status = this->transform_sync.getFilter().getStatus();
+    const TrajectoryFilter<util::geom::Pose3d>::FilterMetrics& filter_status =
+        this->transform_sync.getAlignment().getTrajectoryFilter().getStatus();
 
     TrajectoryFilterDebugMsg dbg;
     dbg.is_stable = filter_status.last_filter_status;
@@ -446,17 +453,22 @@ void LocalizationWorker::fiducial_callback(FiducialResources& buff)
     buff.nan_indices.reset();
     buff.remove_indices.reset();
 
-    double stddev, delta_r;
-    const Vec3d grav_vec =
-        this->imu_sampler.estimateGravity(0.5, &stddev, &delta_r);
-
-    Vec3f up_vec{0, 0, 1};
-    // if (stddev < 1. && delta_r < 0.01)
+    Vec3f up_vec = this->imu_sampler
+                       .estimateUp(
+                           util::toFloatSeconds(buff.raw_scan->header.stamp),
+                           this->gravity_window_s,
+                           this->imu_timeout_s)
+                       .template cast<float>();
+    const bool has_gravity = !up_vec.isZero();
+    if (!has_gravity)
     {
-        up_vec = grav_vec.template cast<float>();
+        // Good enough to find the reflectors with, but not to level the map
+        up_vec = Vec3f::UnitZ();
     }
+    const bool level_with_gravity = this->updateLeveling(has_gravity);
     Iso3f base_to_lidar_tf = buff.lidar_to_base.tf.inverse();
-    up_vec = (base_to_lidar_tf * up_vec);
+    // direction vector -- apply rotation only
+    up_vec = (base_to_lidar_tf.linear() * up_vec);
     Vec3f base_pt = base_to_lidar_tf.translation();
 
     util::geom::PoseTf3f fiducial_pose;
@@ -467,13 +479,35 @@ void LocalizationWorker::fiducial_callback(FiducialResources& buff)
         fiducial_pose.pose,
         reflector_points,
         &up_vec,
-        &base_pt);
+        &base_pt,
+        level_with_gravity);
     hint_msg.samples = this->fiducial_detector.calculateReflectiveCentroid(
         centroid,
         hint_msg.variance);
     PROFILING_NOTIFY2(lfd_calculate, lfd_export);
 
-    if (result)
+    // Far more than people misplace them: either these aren't the reflectors, or
+    // the IMU is wrong about gravity. Without gravity there is no telling.
+    const double boards_lean = this->fiducial_detector.getPlanesLean();
+    const bool is_plausible =
+        (!has_gravity || boards_lean <= this->max_boards_lean);
+    if (result && has_gravity)
+    {
+        this->pub_map.publish<std_msgs::msg::Float64>(
+            "metrics/fiducial/boards_lean",
+            boards_lean);
+        if (!is_plausible)
+        {
+            RCLCPP_WARN_THROTTLE(
+                this->node.get_logger(),
+                *this->node.get_clock(),
+                2000,
+                "[FIDUCIAL DETECTION]: Ignored reflectors that lean by %.1f degrees.",
+                boards_lean * (180. / std::numbers::pi));
+        }
+    }
+
+    if (result && is_plausible)
     {
         util::geom::Pose3d fiducial_to_base, base_to_fiducial;
         fiducial_to_base
@@ -580,6 +614,32 @@ void LocalizationWorker::fiducial_callback(FiducialResources& buff)
     #endif
 
     PROFILING_NOTIFY(lfd_debpub);
+}
+
+bool LocalizationWorker::updateLeveling(bool has_gravity)
+{
+    const bool use_gravity = (this->level_with_gravity && has_gravity);
+    if (use_gravity == this->is_leveled_with_gravity)
+    {
+        return use_gravity;
+    }
+
+    this->is_leveled_with_gravity = use_gravity;
+    this->transform_sync.restartMeasurements();
+
+    if (use_gravity)
+    {
+        RCLCPP_INFO(
+            this->node.get_logger(),
+            "[FIDUCIAL DETECTION]: Receiving IMU data, leveling the map with gravity.");
+    }
+    else if (this->level_with_gravity)
+    {
+        RCLCPP_WARN(
+            this->node.get_logger(),
+            "[FIDUCIAL DETECTION]: Not receiving IMU data, leveling the map by the reflectors. It will be as tilted as they are.");
+    }
+    return use_gravity;
 }
 #endif
 

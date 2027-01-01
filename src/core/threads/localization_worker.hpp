@@ -125,6 +125,10 @@ protected:
 #if LFD_ENABLED
     void fiducial_thread_worker();
     void fiducial_callback(FiducialResources& buff);
+    /* Whether the map is leveled with gravity, otherwise it is by the
+     * reflectors. Starts a new alignment when that changes, since measurements
+     * of both kinds don't agree. */
+    bool updateLeveling(bool has_gravity);
 #endif
 
 protected:
@@ -140,6 +144,13 @@ protected:
 
     std::atomic<bool> threads_running{false};
     std::atomic<bool> global_alignment_enabled{false};
+
+    bool level_with_gravity{true};
+    double gravity_window_s{5.};
+    double imu_timeout_s{0.5};
+    double max_boards_lean{0.26};
+    // what updateLeveling() last returned
+    bool is_leveled_with_gravity{true};
 
     ScanPreprocessor<
         OdomPointType,
