@@ -57,26 +57,34 @@ namespace perception
 
 /** Combines repeated measurements of one fixed pose. The result is the mean of
  *  those that agree with the middle one, and only exists once enough of them
- *  do. */
+ *  do.
+ *
+ *  A Kalman filter for a pose that doesn't change gives the same mean, as long
+ *  as all measurements are equally good. This one also leaves out wrong
+ *  measurements whenever they come, even the first, and needs no model of the
+ *  noise. */
 class PoseAverage
 {
 public:
     using Iso3 = Eigen::Isometry3d;
 
-    static constexpr size_t MAX_SAMPLES = 100;
-
 public:
     /* @param min_samples how many measurements have to agree
+     * @param max_samples how many are kept, the newest ones. Fewer follow a
+     *      pose that drifts more closely, more are less noisy. The time that
+     *      result() takes grows with the square of this.
      * @param max_linear_dev how far from the middle position a measurement may
      *      be to agree (meters)
      * @param max_angular_dev how far it may be turned from the middle rotation
      *      to agree (radians) */
     inline void applyParams(
         size_t min_samples,
+        size_t max_samples,
         double max_linear_dev,
         double max_angular_dev)
     {
-        this->min_samples = std::clamp<size_t>(min_samples, 1, MAX_SAMPLES);
+        this->min_samples = std::max<size_t>(min_samples, 1);
+        this->max_samples = std::max(max_samples, this->min_samples);
         this->max_linear_dev = max_linear_dev;
         this->max_angular_dev = max_angular_dev;
     }
@@ -84,12 +92,12 @@ public:
     inline void reset() { this->samples.clear(); }
     inline size_t size() const { return this->samples.size(); }
 
-    /* Add a measurement. Only the newest MAX_SAMPLES are kept. */
+    /* Add a measurement. Only the newest max_samples are kept. */
     inline void add(const Iso3& pose)
     {
         this->samples.push_back(
             {pose.translation(), Eigen::Quaterniond{pose.linear()}});
-        if (this->samples.size() > MAX_SAMPLES)
+        if (this->samples.size() > this->max_samples)
         {
             this->samples.pop_front();
         }
@@ -113,6 +121,7 @@ protected:
     std::deque<Sample> samples;
 
     size_t min_samples{10};
+    size_t max_samples{100};
     double max_linear_dev{0.05};
     double max_angular_dev{0.05};
 };

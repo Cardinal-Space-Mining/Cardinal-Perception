@@ -96,8 +96,13 @@ public:
      * acceleration of the last window_s seconds, with each sample turned to
      * that time. So unlike estimateGravity(), this also works while the robot
      * moves and turns. The less the samples shake, the more they count, which
-     * helps if the robot has just started. Zero if there aren't any samples. */
-    Vec3 estimateUp(TimeFloatT stamp, TimeFloatT window_s) const;
+     * helps if the robot has just started. Zero if the newest sample is more
+     * than timeout_s older than the provided time. Samples before a gap of that
+     * length aren't used. */
+    Vec3 estimateUp(
+        TimeFloatT stamp,
+        TimeFloatT window_s,
+        TimeFloatT timeout_s) const;
     Quat getDelta(TimeFloatT start, TimeFloatT end) const;
 
     inline bool hasSamples() const { return !this->raw_buffer.empty(); }
@@ -298,7 +303,8 @@ typename ImuIntegrator<F>::Vec3 ImuIntegrator<F>::estimateGravity(
 template<typename F>
 typename ImuIntegrator<F>::Vec3 ImuIntegrator<F>::estimateUp(
     TimeFloatT stamp,
-    TimeFloatT window_s) const
+    TimeFloatT window_s,
+    TimeFloatT timeout_s) const
 {
     std::unique_lock imu_lock{this->mtx};
 
@@ -332,14 +338,17 @@ typename ImuIntegrator<F>::Vec3 ImuIntegrator<F>::estimateUp(
 
     Quat turn = Quat::Identity();  // from the sample's frame to the newest's
     size_t newest = this->raw_buffer.size();
+    TimeFloatT next_stamp = stamp;  // of the sample after this one
     for (size_t i = 0; i < this->raw_buffer.size(); i++)
     {
-        const auto& [sample_stamp, sample] = this->raw_buffer[i];
+        const TimeFloatT sample_stamp = this->raw_buffer[i].first;
+        const ImuMeas& sample = this->raw_buffer[i].second;
         if (sample_stamp > stamp)
         {
             continue;
         }
-        if (sample_stamp < stamp - window_s)
+        if (sample_stamp < stamp - window_s ||
+            sample_stamp < next_stamp - timeout_s)
         {
             break;
         }
@@ -355,7 +364,7 @@ typename ImuIntegrator<F>::Vec3 ImuIntegrator<F>::estimateUp(
         }
         else
         {
-            const auto& [next_stamp, next] = this->raw_buffer[i - 1];
+            const ImuMeas& next = this->raw_buffer[i - 1].second;
             const Vec3 theta =
                 (sample.ang_vel + next.ang_vel) *
                 static_cast<FloatT>((next_stamp - sample_stamp) * 0.5);
@@ -375,6 +384,7 @@ typename ImuIntegrator<F>::Vec3 ImuIntegrator<F>::estimateUp(
         {
             addGroup();
         }
+        next_stamp = sample_stamp;
     }
     // a few samples left over say little about how much they shake
     if (weighted_sum.isZero() && group_size > 0)

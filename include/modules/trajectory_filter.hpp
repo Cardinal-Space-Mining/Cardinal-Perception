@@ -104,6 +104,8 @@ public:
 
         void setErrorFrom(const MeasPair& prev);
     };
+    using StampedMeasPair = TStamped_<MeasPair>;
+
     /* All internal filter states from the last iteration */
     struct FilterMetrics
     {
@@ -174,7 +176,7 @@ public:
     /* Obtain all pairs of measurements in the filter's window that are newer
      * than the provided stamp, oldest first. Whether the filter accepts them is
      * in its status. */
-    std::vector<TStamped_<MeasPair>> getTrajectory(double after) const;
+    std::vector<StampedMeasPair> getTrajectory(double after) const;
 
     /* Get a const reference to the internal filter status */
     const FilterMetrics& getStatus() const;
@@ -346,13 +348,12 @@ void TrajectoryFilter<P>::getFiltered(TStamped_<MeasPair>& out) const
 
 
 template<typename P>
-std::vector<typename TrajectoryFilter<P>::template TStamped_<
-    typename TrajectoryFilter<P>::MeasPair>>
+std::vector<typename TrajectoryFilter<P>::StampedMeasPair>
     TrajectoryFilter<P>::getTrajectory(double after) const
 {
     std::unique_lock lock{this->mtx};
 
-    std::vector<TStamped_<MeasPair>> pairs;
+    std::vector<StampedMeasPair> pairs;
     for (auto it = this->trajectory.rbegin(); it != this->trajectory.rend();
          ++it)
     {

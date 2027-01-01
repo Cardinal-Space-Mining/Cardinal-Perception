@@ -103,12 +103,6 @@ bool LidarFiducialDetector<P>::preferUseGroundSamples() const
 }
 
 template<typename P>
-bool LidarFiducialDetector<P>::levelWithUpVector() const
-{
-    return (this->param.detector_config & LFD_LEVEL_WITH_UP_VECTOR) > 0;
-}
-
-template<typename P>
 void LidarFiducialDetector<P>::applyParams(
     double detection_radius,
     double plane_seg_thickness,
@@ -142,7 +136,8 @@ typename LidarFiducialDetector<P>::DetectionStatus
         util::geom::Pose3f& pose,
         const PointCloudT& local_cloud,
         const Vec3f* up_vec,
-        const Vec3f* ground_sample)
+        const Vec3f* ground_sample,
+        bool level_with_up_vec)
 {
     std::unique_lock lock{this->mtx};
     DetectionStatus status{0};
@@ -374,7 +369,7 @@ typename LidarFiducialDetector<P>::DetectionStatus
         const Vec3f up = up_vec ? up_vec->normalized() : planes_up;
         this->planes_lean = std::acos(std::clamp(planes_up.dot(up), -1.f, 1.f));
 
-        if (up_vec && this->levelWithUpVector())
+        if (up_vec && level_with_up_vec)
         {
             this->estimateLevelPose(pose, up);
         }
