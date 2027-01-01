@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ros_distro: [humble, jazzy, lyrical]
+        ros_distro: [jazzy, lyrical]
     continue-on-error: true
     steps:
       - name: Checkout code

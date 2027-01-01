@@ -101,6 +101,9 @@ public:
 
 protected:
     void getParams(PerceptionConfig& cfg);
+    /* Hands the parameters of dust_filter to the localization. Unlike the
+     * others they can be changed while the node runs. */
+    void updateDustFilter();
     void initPubSubs(PerceptionConfig& cfg);
     void printStartup(PerceptionConfig& cfg);
 
@@ -127,6 +130,9 @@ private:
     SharedSrv<UpdateMiningEvalSrv> mining_eval_service;
 
     RclTimer proc_stats_timer;
+
+    rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr
+        params_changed_callback;
 
     util::GenericPubMap generic_pub;
 

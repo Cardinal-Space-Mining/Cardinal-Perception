@@ -8,7 +8,7 @@ Cardinal Perception is CSM's ROS2 perception package which comprises all the nec
 > **CSM team members:** Cardinal Perception is usually included as a submodule in larger robot code projects, where build/install procedures are integrated into a larger system/script. **YOU SHOULD NOT NEED TO CLONE/USE THIS REPO ON ITS OWN!**
 
 > [!NOTE]
-> Cardinal Perception has been verified to build and function on **ROS2 Humble (Ubuntu 22.04)**, **Jazzy (Ubuntu 24.04)** and **Lyrical (Ubuntu 26.04)**, on both **x86-64** and **aarch64** architectures, as well as **WSL**.
+> Cardinal Perception has been verified to build and function on **ROS2 Jazzy (Ubuntu 24.04)** and **Lyrical (Ubuntu 26.04)**, on both **x86-64** and **aarch64** architectures, as well as **WSL**.
 
 1. Install [ROS2](https://docs.ros.org/en/jazzy/Installation.html) if necessary
 

@@ -48,6 +48,14 @@ _Config block:_ `perception`
    * `max` (Float Array) : **Maximum corner coordinates**
      - Default: `[0.735, 0.6, 0.959]` (Specific to LANCE-1)
 
+* `dust_filter` : **Leaves out what the lidar sees of dust in the air: close returns that are brighter than the ground ever is. Reflectors stay. Needs scans with a field `intensity`, and does nothing without. Unlike the other parameters these can be changed while the node runs. What it leaves out is published as `dust_points`**
+   * `enabled` (Boolean) : **Use the filter**
+     - Default: `false`
+   * `max_range` (Float) : **Distance from the lidar up to which returns are checked (m)**
+     - Default: `1.7`
+   * `min_intensity` (Float) : **Intensity from which a return is dust, in the unit of the scans. The multiScan's go up to 65535; dry soil at KSC and UCF returns 65 % of that, dust 80 to 100 %**
+     - Default: `52428.0`
+
 * `global_alignment` : **How the map to odom transform follows from the fiducial detections.** A detection has to pass the odometry check, and the transform is the average of those that did. Switching global alignment on starts a new average; until that has settled, the previous transform stays.
    * `odometry_check` : **Detections count only while the robot pose that they give moves like odometry does.** For each detection in a time window, its movement since the one before is compared with odometry's; the thresholds are for the differences between the two
      * `sampling_window_s` (Float) : **How long detections and odometry are kept for the comparison, in seconds**

@@ -38,6 +38,12 @@
                     "max": [  0.790, 0.575, 0.925 ]
                 }
             ],
+            "dust_filter":
+            {
+                "enabled": false,
+                "max_range": 1.7,
+                "min_intensity": 52428.0
+            },
             "global_alignment":
             {
                 "odometry_check":
