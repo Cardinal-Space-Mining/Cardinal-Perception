@@ -197,6 +197,11 @@ protected:
 #define TRAVERSIBILITY_GEN_INSTANTIATE_CLASS_TEMPLATE(MAP_POINT_TYPE, TRAV_POINT_TYPE) \
     template class csm::perception::                                \
         TraversibilityGenerator<MAP_POINT_TYPE, TRAV_POINT_TYPE>;
+
+/* For PCL classes that the generator uses with these types, none at the moment:
+#define TRAVERSIBILITY_GEN_INSTANTIATE_PCL_DEPENDENCIES(MAP_POINT_TYPE, TRAV_POINT_TYPE) \
+    template class pcl::search::KdTree<TRAV_POINT_TYPE>;
+*/
 // clang-format on
 
 #endif

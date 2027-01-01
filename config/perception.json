@@ -44,16 +44,26 @@
                 "max_range": 1.7,
                 "min_intensity": 52428.0
             },
-            "trajectory_filter":
+            "global_alignment":
             {
-                "sampling_window_s": 0.6,
-                "min_filter_window_s": 0.4,
-                "thresh":
+                "odometry_check":
                 {
-                    "avg_linear_error": 0.01,
-                    "avg_angular_error": 0.02,
-                    "max_linear_deviation": 0.01,
-                    "max_angular_deviation": 0.02
+                    "sampling_window_s": 0.6,
+                    "min_filter_window_s": 0.4,
+                    "thresh":
+                    {
+                        "avg_linear_error": 0.01,
+                        "avg_angular_error": 0.02,
+                        "max_linear_deviation": 0.01,
+                        "max_angular_deviation": 0.02
+                    }
+                },
+                "average":
+                {
+                    "min_measurements": 10,
+                    "max_measurements": 100,
+                    "max_linear_deviation": 0.05,
+                    "max_angular_deviation": 0.05
                 }
             },
             "dlo":
@@ -158,7 +168,11 @@
                 "vox_resolution": 0.03,
                 "max_proportion_leftover": 0.05,
                 "min_num_input_points": 300,
-                "min_plane_seg_points": 80
+                "min_plane_seg_points": 80,
+                "level_with_gravity": true,
+                "gravity_window_s": 5.0,
+                "imu_timeout_s": 0.5,
+                "max_boards_lean": 0.26
             },
             "mapping":
             {

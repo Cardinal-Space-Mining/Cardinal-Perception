@@ -49,6 +49,8 @@
 #include <csm_utils/geometry.hpp>
 #include <csm_utils/ros_utils.hpp>
 
+#include <util/ghost_points.hpp>
+
 
 using namespace util::geom::cvt::ops;
 
@@ -117,13 +119,18 @@ public:
     float dust_filter_max_range;
     float dust_filter_min_intensity;
 
-    // trajectory filter
-    double trjf_sample_window_s;
-    double trjf_filter_window_s;
-    double trjf_avg_linear_err_thresh;
-    double trjf_avg_angular_err_thresh;
-    double trjf_max_linear_dev_thresh;
-    double trjf_max_angular_dev_thresh;
+    // global alignment -- comparison with odometry
+    double align_odom_sample_window_s;
+    double align_odom_filter_window_s;
+    double align_odom_avg_linear_err_thresh;
+    double align_odom_avg_angular_err_thresh;
+    double align_odom_max_linear_dev_thresh;
+    double align_odom_max_angular_dev_thresh;
+    // global alignment -- average
+    int align_avg_min_measurements;
+    int align_avg_max_measurements;
+    double align_avg_max_linear_dev;
+    double align_avg_max_angular_dev;
 
     // lidar fiducial detector
     double lfd_detection_radius;
@@ -135,6 +142,10 @@ public:
     double lfd_max_proportion_leftover;
     int lfd_min_num_input_points;
     int lfd_min_plane_seg_points;
+    bool lfd_level_with_gravity;
+    double lfd_gravity_window_s;
+    double lfd_imu_timeout_s;
+    double lfd_max_boards_lean;
 
     // mapping
     double kfc_frustum_search_radius;
@@ -150,6 +161,7 @@ public:
     float map_crop_vertical_range;
     float map_export_horizontal_range;
     float map_export_vertical_range;
+    double map_cloud_rate;
 
     // traversibility
     float trav_norm_estimation_radius;
@@ -261,17 +273,27 @@ std::ostream& operator<<(std::ostream& os, const PerceptionConfig& config)
        << align("Max Range") << config.dust_filter_max_range << " meters\n"
        << align("Min Intensity") << config.dust_filter_min_intensity << "\n"
        << " |\n"
-       << " +- TRAJECTORY FILTER\n"
-       << align("Sample Window") << config.trjf_sample_window_s << " seconds\n"
-       << align("Filter Window") << config.trjf_filter_window_s << " seconds\n"
-       << align("Linear Error Thresh") << config.trjf_avg_linear_err_thresh
+       << " +- GLOBAL ALIGNMENT (COMPARISON WITH ODOMETRY)\n"
+       << align("Sample Window") << config.align_odom_sample_window_s
+       << " seconds\n"
+       << align("Filter Window") << config.align_odom_filter_window_s
+       << " seconds\n"
+       << align("Linear Error Thresh")
+       << config.align_odom_avg_linear_err_thresh << " meters\n"
+       << align("Angular Error Thresh")
+       << config.align_odom_avg_angular_err_thresh << " radians\n"
+       << align("Linear Dev Thresh") << config.align_odom_max_linear_dev_thresh
+       << "\n"
+       << align("Angular Dev Thresh")
+       << config.align_odom_max_angular_dev_thresh << "\n"
+       << " |\n"
+          " +- GLOBAL ALIGNMENT (AVERAGE)\n"
+       << align("Min Measurements") << config.align_avg_min_measurements << "\n"
+       << align("Max Measurements") << config.align_avg_max_measurements << "\n"
+       << align("Max Linear Dev") << config.align_avg_max_linear_dev
        << " meters\n"
-       << align("Angular Error Thresh") << config.trjf_avg_angular_err_thresh
+       << align("Max Angular Dev") << config.align_avg_max_angular_dev
        << " radians\n"
-       << align("Linear Dev Thresh") << config.trjf_max_linear_dev_thresh
-       << "\n"
-       << align("Angular Dev Thresh") << config.trjf_max_angular_dev_thresh
-       << "\n"
        << " |\n"
           " +- ODOMETRY\n"
           " |  (not implemented)\n";
@@ -293,8 +315,13 @@ std::ostream& operator<<(std::ostream& os, const PerceptionConfig& config)
        << (config.lfd_max_proportion_leftover * 100) << "%\n"
        << align("Min Num Input Points") << config.lfd_min_num_input_points
        << "\n"
-       << align("Min Num Seg Points") << config.lfd_min_plane_seg_points
-       << "\n";
+       << align("Min Num Seg Points") << config.lfd_min_plane_seg_points << "\n"
+       << align("Level With Gravity")
+       << (config.lfd_level_with_gravity ? "true" : "false") << "\n"
+       << align("Gravity Window") << config.lfd_gravity_window_s << " seconds\n"
+       << align("IMU Timeout") << config.lfd_imu_timeout_s << " seconds\n"
+       << align("Max Boards Lean") << config.lfd_max_boards_lean
+       << " radians\n";
 #endif
 
     // #if MAPPING_ENABLED
@@ -314,7 +341,8 @@ std::ostream& operator<<(std::ostream& os, const PerceptionConfig& config)
        << align("Delete Max Range") << config.kfc_delete_max_range
        << " meters\n"
        << align("Add Max Range") << config.kfc_add_max_range << " meters\n"
-       << align("Voxel Size") << config.kfc_voxel_size << " meters\n";
+       << align("Voxel Size") << config.kfc_voxel_size << " meters\n"
+       << align("Map Cloud Rate") << config.map_cloud_rate << " hz\n";
     // #endif
 
     // #if TRAVERSIBILITY_ENABLED
@@ -517,45 +545,72 @@ void PerceptionNode::getParams(PerceptionConfig& config)
             }
         });
 
-    // --- TRAJECTORY FILTER ---------------------------------------------------
+    // --- GLOBAL ALIGNMENT ----------------------------------------------------
     util::declare_param(
         this,
-        "trajectory_filter.sampling_window_s",
-        config.trjf_sample_window_s,
-        0.5);
+        "global_alignment.odometry_check.sampling_window_s",
+        config.align_odom_sample_window_s,
+        0.6);
     util::declare_param(
         this,
-        "trajectory_filter.min_filter_window_s",
-        config.trjf_filter_window_s,
-        0.3);
+        "global_alignment.odometry_check.min_filter_window_s",
+        config.align_odom_filter_window_s,
+        0.4);
     util::declare_param(
         this,
-        "trajectory_filter.thresh.avg_linear_error",
-        config.trjf_avg_linear_err_thresh,
-        0.2);
+        "global_alignment.odometry_check.thresh.avg_linear_error",
+        config.align_odom_avg_linear_err_thresh,
+        0.01);
     util::declare_param(
         this,
-        "trajectory_filter.thresh.avg_angular_error",
-        config.trjf_avg_angular_err_thresh,
-        0.1);
+        "global_alignment.odometry_check.thresh.avg_angular_error",
+        config.align_odom_avg_angular_err_thresh,
+        0.02);
     util::declare_param(
         this,
-        "trajectory_filter.thresh.max_linear_deviation",
-        config.trjf_max_linear_dev_thresh,
-        4e-2);
+        "global_alignment.odometry_check.thresh.max_linear_deviation",
+        config.align_odom_max_linear_dev_thresh,
+        0.01);
     util::declare_param(
         this,
-        "trajectory_filter.thresh.max_angular_deviation",
-        config.trjf_max_angular_dev_thresh,
-        4e-2);
+        "global_alignment.odometry_check.thresh.max_angular_deviation",
+        config.align_odom_max_angular_dev_thresh,
+        0.02);
+    util::declare_param(
+        this,
+        "global_alignment.average.min_measurements",
+        config.align_avg_min_measurements,
+        10);
+    util::declare_param(
+        this,
+        "global_alignment.average.max_measurements",
+        config.align_avg_max_measurements,
+        100);
+    util::declare_param(
+        this,
+        "global_alignment.average.max_linear_deviation",
+        config.align_avg_max_linear_dev,
+        0.05);
+    util::declare_param(
+        this,
+        "global_alignment.average.max_angular_deviation",
+        config.align_avg_max_angular_dev,
+        0.05);
 
-    this->localization_worker.transform_sync.getFilter().applyParams(
-        config.trjf_sample_window_s,
-        config.trjf_filter_window_s,
-        config.trjf_avg_linear_err_thresh,
-        config.trjf_avg_angular_err_thresh,
-        config.trjf_max_linear_dev_thresh,
-        config.trjf_max_angular_dev_thresh);
+    GlobalAlignment<util::geom::Pose3d>& global_alignment =
+        this->localization_worker.transform_sync.getAlignment();
+    global_alignment.getTrajectoryFilter().applyParams(
+        config.align_odom_sample_window_s,
+        config.align_odom_filter_window_s,
+        config.align_odom_avg_linear_err_thresh,
+        config.align_odom_avg_angular_err_thresh,
+        config.align_odom_max_linear_dev_thresh,
+        config.align_odom_max_angular_dev_thresh);
+    global_alignment.getAverage().applyParams(
+        static_cast<size_t>(std::max(config.align_avg_min_measurements, 1)),
+        static_cast<size_t>(std::max(config.align_avg_max_measurements, 1)),
+        config.align_avg_max_linear_dev,
+        config.align_avg_max_angular_dev);
 
     // --- LIDAR FIDUCIAL DETECTOR ---------------------------------------------
 #if LFD_ENABLED
@@ -604,7 +659,32 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         "fiducial_detection.min_plane_seg_points",
         config.lfd_min_plane_seg_points,
         15);
+    util::declare_param(
+        this,
+        "fiducial_detection.level_with_gravity",
+        config.lfd_level_with_gravity,
+        true);
+    util::declare_param(
+        this,
+        "fiducial_detection.gravity_window_s",
+        config.lfd_gravity_window_s,
+        5.);
+    util::declare_param(
+        this,
+        "fiducial_detection.imu_timeout_s",
+        config.lfd_imu_timeout_s,
+        0.5);
+    util::declare_param(
+        this,
+        "fiducial_detection.max_boards_lean",
+        config.lfd_max_boards_lean,
+        0.26);
 
+    this->localization_worker.level_with_gravity =
+        config.lfd_level_with_gravity;
+    this->localization_worker.gravity_window_s = config.lfd_gravity_window_s;
+    this->localization_worker.imu_timeout_s = config.lfd_imu_timeout_s;
+    this->localization_worker.max_boards_lean = config.lfd_max_boards_lean;
     this->localization_worker.fiducial_detector.configDetector(
         LFD_ESTIMATE_GROUND_PLANE | LFD_PREFER_USE_GROUND_SAMPLE);
     this->localization_worker.fiducial_detector.applyParams(
@@ -671,6 +751,11 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         "mapping.voxel_size",
         config.kfc_voxel_size,
         0.05);
+    util::declare_param(
+        this,
+        "mapping.map_cloud_rate",
+        config.map_cloud_rate,
+        5.);
 
     KFCMap<MappingPointType>::Params map_params;
     map_params.frustum_search_radius =
@@ -858,7 +943,8 @@ void PerceptionNode::getParams(PerceptionConfig& config)
         config.map_crop_horizontal_range,
         config.map_crop_vertical_range,
         config.map_export_horizontal_range,
-        config.map_export_vertical_range);
+        config.map_export_vertical_range,
+        config.map_cloud_rate);
     this->traversibility_worker.configure(config.odom_frame);
     this->path_planning_worker.configure(
         config.odom_frame,
@@ -883,7 +969,7 @@ void PerceptionNode::initPubSubs(PerceptionConfig& config)
         config.scan_topic,
         PERCEPTION_PUBSUB_QOS,
         [this](const PointCloudMsg::ConstSharedPtr& msg)
-        { this->localization_worker.accept(msg); });
+        { this->localization_worker.accept(util::withoutGhosts(msg)); });
 #if TAG_DETECTION_ENABLED
     this->detections_sub = this->create_subscription<TagsTransformMsg>(
         PERCEPTION_TOPIC("tags_detections"),

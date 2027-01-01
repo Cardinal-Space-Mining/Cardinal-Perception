@@ -7,7 +7,7 @@
 ![architecture overview](cardinal-perception-v050-overview.svg)
 
 ### Localization
-The localization solution consists of two components: LiDAR odometry and fiducial detection for global alignment. The LiDAR odometry is based off of [direct_lidar_odometry](https://github.com/vectr-ucla/direct_lidar_odometry) (DLO) and utilizes a scan-to-scan and scan-to-map based odometry solution, with optional IMU input to seed registration. Fiducial detection is not required but can come in one of two forms - AprilTag detections or LiDAR-reflector detection (this is custom). Fusion between local and global measurements is currently only done on a simple transform-offset basis, utilizing the `map` and `odom` transform-tree frames (meaning that without fiducial detection, odometry is implicitly treated as the full localization solution).
+The localization solution consists of two components: LiDAR odometry and fiducial detection for global alignment. The LiDAR odometry is based off of [direct_lidar_odometry](https://github.com/vectr-ucla/direct_lidar_odometry) (DLO) and utilizes a scan-to-scan and scan-to-map based odometry solution, with optional IMU input to seed registration. Fiducial detection is not required but can come in one of two forms - AprilTag detections or LiDAR-reflector detection (this is custom). A single reflector detection takes only heading and position from the reflectors, since people place those by hand and they lean; up comes from the IMU (or from the reflectors after all, while there is no IMU data). Fusion between local and global measurements is currently only done on a simple transform-offset basis (the mean of several measurements, published once they agree), utilizing the `map` and `odom` transform-tree frames (meaning that without fiducial detection, odometry is implicitly treated as the full localization solution).
 
 ![localization overview](localization-v050.svg)
 
@@ -26,18 +26,22 @@ Terrain mapping models the surfaces around the robot with a set of points. They 
 #### KFC Map Iteration Steps
 1. Remove map points that are out of bounds.
 2. Calculate the direction and length of each scan point's beam from the LiDAR position, and sort the beams into a table by direction (`BeamIndex`).
-3. For each map point within `delete_max_range`, look up the beams that pass within `frustum_search_radius` and `radial_distance_thresh` of it. If the points around it form a plane, what counts is where the beam meets that plane.
+3. For each map point within `delete_max_range`, look up the beams that pass within `frustum_search_radius` and `radial_distance_thresh` of it. If the points around it form a plane, what counts is where the beam meets that plane. If they are too rough or too few for that, they may still lie on a surface that the beam grazes, such as the ground when the LiDAR is close to it: a beam then only counts if it ends further before or behind the point than such a surface could explain. The rougher the points and the flatter the angle, the further that is.
 4. Decide what happens to the point:
     * a beam ends on it: it stays, whatever the others say;
     * a beam ends beyond it: it is removed;
     * a beam ends up to `replace_depth` in front of it: it is removed, since the surface has moved;
-    * a beam ends further in front of it: it is out of sight, and stays. If it was hardly ever hit it is removed after a while, since reflections appear below the ground;
+    * a beam ends further in front of it: it is out of sight, and stays. If it was hardly ever hit and has few points around it, it is removed after a while, since reflections appear below the ground;
     * no beam meets it, but the next one below passes underneath and carries on: it is in the air, and is removed if that keeps happening. The rings of the LiDAR are far apart, so this is what clears most of what somebody leaves behind who walked by;
     * a beam just misses it and carries on, and there is little around it: the same;
     * nothing, but it was hit once or twice only and has hardly any points around it: it is removed after some 40 scans. The LiDAR reports such points between two surfaces, when a beam meets both, and in dust.
 5. Add the scan points within `add_max_range` to the voxel map (`VoxelMap`).
 
-Normals are only worked out for points that a beam meets, and only if the points around them have changed. A plane that the beam runs along isn't taken for a surface, since the LiDAR can't see one that flat: it is a streak of points that something left which moved through the beam.
+How long an iteration takes depends on the scan and on the map points within reach, not on the size of the map: the voxel map finds the points in a box without going through the others. It also takes longer while the LiDAR moves, since more points come and go. Voxels are stored in blocks of 8 x 8 x 8, so that a voxel's neighbors are next to it in memory.
+
+The whole map with its normals (`map_cloud`) is only made if something subscribes to it, and `map_cloud_rate` times a second at most: for a large map, that takes longer than an iteration.
+
+Normals and curvatures are only worked out for points that a beam meets, and only if the points around them have changed. The curvature is the share of the variance of the points around that is across their plane, as in PCL, and says whether there is a flat surface. A plane that the beam runs along isn't taken for a surface, since the LiDAR can't see one that flat: it is a streak of points that something left which moved through the beam.
 
 What is out of the LiDAR's view (the robot itself hides half of its surroundings) stays as it was last seen, and is sorted out when the robot looks there again.
 

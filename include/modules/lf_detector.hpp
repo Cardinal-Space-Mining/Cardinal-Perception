@@ -148,13 +148,19 @@ public:
      * @param local_grav An estimate normal vector for the ground
      *      (ie. gravity vector). This is optional, but significantly
      *      increases detection reliability when provided.
+     * @param level_with_up_vec Whether the up vector is the pose's z axis, which
+     *      it then has to be exact for. The two reflective planes only give the
+     *      heading (both count the same) and the position, where they meet at
+     *      ground level. Otherwise the pose is as tilted as the planes, which
+     *      people place by hand.
      * @return A status struct which encodes success or what failure
      *      was encountered (can be cast to bool to check success). */
     DetectionStatus calculatePose(
         util::geom::Pose3f& pose,
         const PointCloudT& local_cloud,
         const Vec3f* up_vec = nullptr,
-        const Vec3f* ground_sample = nullptr);
+        const Vec3f* ground_sample = nullptr,
+        bool level_with_up_vec = false);
 
     size_t calculateReflectiveCentroid(Vec3f& centroid, float& variance);
 
@@ -224,6 +230,9 @@ public:
     {
         return this->plane_centers;
     }
+    /* The angle between the provided up vector and the line in which the two
+     * reflective planes of the last successful detection meet (radians). */
+    inline float getPlanesLean() const { return this->planes_lean; }
     inline const Vec4f& getRedetectBounds() const
     {
         return this->redetect_bounds;
@@ -232,6 +241,11 @@ public:
 protected:
     uint32_t estimatorConfig() const;
     bool preferUseGroundSamples() const;
+
+    /* Pose from the segmented planes alone */
+    void estimatePlanesPose(util::geom::Pose3f& pose);
+    /* Upright pose, see calculatePose()'s level_with_up_vec */
+    void estimateLevelPose(util::geom::Pose3f& pose, const Vec3f& up) const;
 
     size_t segmentPlanes(
         size_t iter,
@@ -257,6 +271,7 @@ protected:
     std::array<Vec4f, 3> seg_planes;
     std::array<Vec3f, 3> plane_centers;
     Vec4f redetect_bounds;
+    float planes_lean{0.f};
 
     std::mutex mtx;
 

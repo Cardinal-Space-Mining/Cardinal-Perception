@@ -71,11 +71,13 @@ namespace perception
  * What a sweep says about a map point:
  *  1. A beam through it that ends further away: it is gone. "Through" means
  *     through the surface that the points around it form, so that beams which
- *     graze flat ground leave it alone.
+ *     graze flat ground leave it alone. Where these are too rough or too few
+ *     for a flat surface, a beam that may graze one has to go on for longer.
  *  2. A beam that ends a little in front of it: there is a new surface, and the
  *     old one goes, so that surfaces stay thin. Further behind it is only out of
- *     sight, and stays, unless it was hardly ever hit: reflections show up
- *     below the ground, where no beam could ever go through them.
+ *     sight, and stays, unless it was hardly ever hit and has little around it:
+ *     reflections show up below the ground, where no beam could ever go through
+ *     them.
  *  3. A beam that passes straight below and carries on: the point is in the air,
  *     with nothing that it could stand on. This clears what someone who walked
  *     by leaves in the gaps between the sensor's rings, which hardly any beam
@@ -149,9 +151,9 @@ public:
     /* Overwrites the output with the points inside of a box. */
     void extractPoints(const Vec3f& min, const Vec3f& max, PointCloudT& output)
         const;
-    /* Overwrites the output with all points and their normals, which face where
-     * the LiDAR was, and are zero where there is no telling. Brings the normals
-     * up to date for that. */
+    /* Overwrites the output with all points, their normals, which face where the
+     * LiDAR was, and the curvature, see VoxelMap::Surface. Both are to be looked
+     * at only: they can be a few calls behind the points. */
     void extractAll(pcl::PointCloud<pcl::PointNormal>& output);
 
     inline size_t numPoints() const { return this->voxel_map.size(); }
@@ -159,6 +161,7 @@ public:
 
 protected:
     using Voxel = typename VoxelMapT::Voxel;
+    using Surface = typename VoxelMapT::Surface;
     using Beam = BeamIndex::Beam;
 
     /* What the beams of one sweep say about a point */
@@ -171,34 +174,12 @@ protected:
         bool is_hidden{false};
     };
 
-    // points of up to so many hits don't stay out of sight
-    static constexpr int MAX_STRAY_POINTS = 5;
-    // nor do those of up to so many hits with fewer neighbors than this stay
-    static constexpr int MAX_LONE_POINTS = 2;
-    static constexpr int MIN_LONE_NEIGHBORS = 4;
-    // times that either is found so before it is removed
-    static constexpr int MAX_MISSES = 12;
-    // doubts (3.) that a point can withstand at most
-    static constexpr int MAX_DOUBTS = 10;
-    // just missed is up to so many times radial_dist_thresh, and counts for
-    // points with fewer neighbors than this
-    static constexpr float NEAR_MISS_RATIO = 2.f;
-    static constexpr int MIN_SAFE_NEIGHBORS = 8;
-    // beams beneath and lone points are checked for one in so many points per
-    // sweep
-    static constexpr uint32_t CHECK_INTERVAL = 3;
-    // how much further than its distance to the point a beam below has to go
-    static constexpr float MIN_BEYOND_RATIO = 3.f;
-    // the sensor doesn't see surfaces flatter than this (sine): what looks like
-    // one is a streak of points along the beams, which somebody left who walked
-    // through them, or an edge that they grazed
-    static constexpr float MIN_INCIDENCE = 0.05f;
-
 protected:
     void addBeams(const Vec3f& origin, const PointCloudT& points);
     UpdateResult finishUpdate(const Vec3f& origin, const PointCloudT& points);
 
     void collide(const Vec3f& origin, UpdateResult& result);
+    static bool isTurnOf(const Voxel& voxel, uint32_t round, uint32_t interval);
     bool isGone(
         Voxel& voxel,
         const Vec3f& position,
@@ -210,13 +191,15 @@ protected:
         float range,
         Voxel& voxel,
         Evidence& evidence) const;
+    static float grazingRatio(const Beam& beam, const Surface& surface);
     bool isJustMissed(
         const Beam& beam,
         const Vec3f& position,
         float along,
         float aside,
         Voxel& voxel) const;
-    bool isLone(Voxel& voxel) const;
+    static bool isStray(const Voxel& voxel);
+    static bool isLone(const Voxel& voxel);
     bool isPassedBeneath(
         const Vec3f& position,
         const BeamIndex::Heading& heading) const;
@@ -228,8 +211,8 @@ protected:
 
     VoxelMapT voxel_map;
     BeamIndex beam_index;
-    std::vector<int32_t> gone_indices;
     uint32_t update_count{0};
+    uint32_t extract_count{0};
 
     Vec3f bounds_min = Vec3f::Constant(-std::numeric_limits<float>::infinity());
     Vec3f bounds_max = Vec3f::Constant(std::numeric_limits<float>::infinity());
